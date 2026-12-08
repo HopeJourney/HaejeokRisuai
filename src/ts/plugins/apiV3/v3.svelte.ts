@@ -665,6 +665,18 @@ type PluginV3ProviderOptions = PluginV2ProviderOptions & {
   model?: LLMModel;
 };
 
+// Read at prompt time so the current UI language is used
+const permissionConsentTexts: Record<PluginPermission, () => string> = {
+  fetchLogs: () => language.fetchLogConsent,
+  db: () => language.getFullDatabaseConsent,
+  dbWrite: () => language.dbWriteConsent,
+  mainDom: () => language.mainDomAccessConsent,
+  replacer: () => language.replacerPermissionConsent,
+  provider: () => language.providerPermissionConsent,
+  sendChat: () => language.sendChatConsent,
+  inlay: () => language.inlayPermissionConsent,
+};
+
 const getPluginPermission = async (
   pluginName: string,
   scriptHash: string,
@@ -706,26 +718,11 @@ const getPluginPermission = async (
     return true;
   }
 
-  let alertTitle =
-    permissionDesc === "fetchLogs"
-      ? language.fetchLogConsent.replace("{}", pluginName)
-      : permissionDesc === "db"
-        ? language.getFullDatabaseConsent.replace("{}", pluginName)
-        : permissionDesc === "mainDom"
-          ? language.mainDomAccessConsent.replace("{}", pluginName)
-          : permissionDesc === "replacer"
-            ? language.replacerPermissionConsent.replace("{}", pluginName)
-            : permissionDesc === "provider"
-              ? language.providerPermissionConsent.replace("{}", pluginName)
-              : permissionDesc === "sendChat"
-                ? language.sendChatConsent.replace("{}", pluginName)
-                : permissionDesc === "inlay"
-                  ? language.inlayPermissionConsent.replace("{}", pluginName)
-                  : `Error`;
-  if (alertTitle === "Error") {
+  if (!Object.hasOwn(permissionConsentTexts, permissionDesc)) {
     return false;
   }
-  const conf = await alertConfirm(alertTitle);
+  const consentText = permissionConsentTexts[permissionDesc];
+  const conf = await alertConfirm(consentText().replace("{}", pluginName));
   if (conf && permissionKey) {
     permissionSessionCache.set(scriptHash, permissionDesc, true);
     await permissionForage.setItem(permissionKey, true);
@@ -766,6 +763,16 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: PluginMetadata) => {
       permissionDesc,
       reconfirm,
     );
+  };
+  const withDbWrite = <A extends any[]>(write: (...args: A) => unknown) => {
+    return (...args: A) =>
+      runWithPluginPermission(
+        () => getPermission("dbWrite", "periodically"),
+        async () => {
+          await write(...args);
+        },
+        undefined,
+      );
   };
   return {
     //Old APIs from v2.1
@@ -813,7 +820,7 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: PluginMetadata) => {
       return oldApis.nativeFetch(url, options);
     },
     getChar: oldApis.getChar,
-    setChar: oldApis.setChar,
+    setChar: withDbWrite(oldApis.setChar),
     addProvider: (
       name: string,
       func: (
@@ -911,15 +918,17 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: PluginMetadata) => {
       );
     },
     removeRisuChatListener: oldApis.removeRisuChatListener,
-    setDatabaseLite: (newDb: Parameters<typeof oldApis.setDatabaseLite>[0]) => {
-      if (newDb && Object.hasOwn(newDb, "plugins")) {
-        const safeDb = { ...newDb };
-        delete safeDb.plugins;
-        return oldApis.setDatabaseLite(safeDb);
-      }
-      return oldApis.setDatabaseLite(newDb);
-    },
-    setDatabase: oldApis.setDatabase,
+    setDatabaseLite: withDbWrite(
+      (newDb: Parameters<typeof oldApis.setDatabaseLite>[0]) => {
+        if (newDb && Object.hasOwn(newDb, "plugins")) {
+          const safeDb = { ...newDb };
+          delete safeDb.plugins;
+          return oldApis.setDatabaseLite(safeDb);
+        }
+        return oldApis.setDatabaseLite(newDb);
+      },
+    ),
+    setDatabase: withDbWrite(oldApis.setDatabase),
     loadPlugins: oldApis.loadPlugins,
     readImage: oldApis.readImage,
     readInlay: async (id: string) => {
@@ -1103,9 +1112,9 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: PluginMetadata) => {
       ).data;
     },
     getCharacterFromIndex: characterStore.snapshot.load,
-    setCharacterToIndex: characterStore.snapshot.save,
+    setCharacterToIndex: withDbWrite(characterStore.snapshot.save),
     getChatFromIndex: characterStore.snapshot.chat.load,
-    setChatToIndex: characterStore.snapshot.chat.save,
+    setChatToIndex: withDbWrite(characterStore.snapshot.chat.save),
     getCurrentCharacterIndex: () => {
       return get(selectedCharID);
     },
@@ -1127,7 +1136,7 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: PluginMetadata) => {
     },
     //New names for character APIs, to match API naming conventions
     getCharacter: oldApis.getChar,
-    setCharacter: oldApis.setChar,
+    setCharacter: withDbWrite(oldApis.setChar),
 
     showContainer: (
       //more types may be added in future
