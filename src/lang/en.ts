@@ -2528,6 +2528,7 @@ export const languageEnglish = {
   customFlags: "Custom Flags",
   enableCustomFlags: "Enable Custom Flags",
   googleCloudTokenization: "Google Cloud Tokenization",
+  useRapidCBS: "RapidCBS Engine (Rust WASM)",
   presetChain: "Preset Chain",
   legacyMediaFindings: "Legacy Media Findings",
   staticsDisclaimer:

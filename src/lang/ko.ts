@@ -2429,6 +2429,7 @@ export const languageKorean = {
   customFlags: "커스텀 플래그",
   enableCustomFlags: "커스텀 플래그 활성화",
   googleCloudTokenization: "Google Cloud 토큰화",
+  useRapidCBS: "RapidCBS 엔진 (Rust WASM)",
   presetChain: "프리셋 체인",
   legacyMediaFindings: "레거시 미디어 검색",
   staticsDisclaimer:
