@@ -500,6 +500,7 @@ type SafeMutationRecordObject = {
   type: string;
   target: SafeElement;
   addedNodes: SafeElement[];
+  removedNodes: SafeElement[];
 };
 
 class SafeClassArray<T> {
@@ -524,10 +525,17 @@ class SafeMutationRecord {
   #type: string;
   #target: SafeElement;
   #addedNodes: SafeClassArray<SafeElement>;
-  constructor(type: string, target: SafeElement, addedNodes: SafeElement[]) {
+  #removedNodes: SafeClassArray<SafeElement>;
+  constructor(
+    type: string,
+    target: SafeElement,
+    addedNodes: SafeElement[],
+    removedNodes: SafeElement[],
+  ) {
     this.#type = type;
     this.#target = target;
     this.#addedNodes = new SafeClassArray<SafeElement>(addedNodes);
+    this.#removedNodes = new SafeClassArray<SafeElement>(removedNodes);
   }
   getType(): string {
     return this.#type;
@@ -537,6 +545,9 @@ class SafeMutationRecord {
   }
   getAddedNodes(): SafeClassArray<SafeElement> {
     return this.#addedNodes;
+  }
+  getRemovedNodes(): SafeClassArray<SafeElement> {
+    return this.#removedNodes;
   }
 }
 
@@ -573,7 +584,12 @@ class SafeMutationObserver {
       const safeClassed = new SafeClassArray<SafeMutationRecord>([]);
       for (const record of safeMutations) {
         safeClassed.push(
-          new SafeMutationRecord(record.type, record.target, record.addedNodes),
+          new SafeMutationRecord(
+            record.type,
+            record.target,
+            record.addedNodes,
+            record.removedNodes,
+          ),
         );
       }
       callback(safeClassed);
@@ -740,6 +756,38 @@ const getPluginPermission = async (
 
 const urlBlacklist = ["risuai.xyz", "risuai.net", "sionyw.com"];
 
+const assertPluginUrlAllowed = (url: string) => {
+  if (typeof url !== "string") {
+    throw new Error("Invalid URL");
+  }
+  const hostnames: string[] = [];
+  const bases = [
+    undefined,
+    typeof location !== "undefined" ? location.href : undefined,
+  ];
+  for (const base of bases) {
+    try {
+      hostnames.push(
+        new URL(url, base).hostname.toLowerCase().replace(/\.+$/, ""),
+      );
+    } catch {}
+  }
+  if (hostnames.length === 0) {
+    throw new Error("Invalid URL");
+  }
+  for (const blocked of urlBlacklist) {
+    if (
+      hostnames.some(
+        (hostname) => hostname === blocked || hostname.endsWith("." + blocked),
+      )
+    ) {
+      throw new Error(
+        `Requests to ${blocked} are blocked for security reasons.`,
+      );
+    }
+  }
+};
+
 const authorizationHeaders = [
   "x-api-key",
   "authorization",
@@ -780,13 +828,7 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: PluginMetadata) => {
       console.error(
         `[DEPRECATION WARNING] risuFetch is deprecated and will be removed in future versions. Please use nativeFetch instead.`,
       );
-      for (const blocked of urlBlacklist) {
-        if (url.toLowerCase().includes(blocked)) {
-          throw new Error(
-            `Requests to ${blocked} are blocked for security reasons.`,
-          );
-        }
-      }
+      assertPluginUrlAllowed(url);
 
       //scan headers
       const headers = options?.headers || {};
@@ -800,13 +842,7 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: PluginMetadata) => {
       return oldApis.risuFetch(url, options);
     },
     nativeFetch: (url, options) => {
-      for (const blocked of urlBlacklist) {
-        if (url.toLowerCase().includes(blocked)) {
-          throw new Error(
-            `Requests to ${blocked} are blocked for security reasons.`,
-          );
-        }
-      }
+      assertPluginUrlAllowed(url);
 
       //scan headers
       const headers = options?.headers || {};
@@ -904,6 +940,9 @@ const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: PluginMetadata) => {
         return;
       }
       oldApis.addRisuReplacer(name, func as any);
+      addPluginUnloadCallback(plugin.name, () =>
+        oldApis.removeRisuReplacer(name, func as any),
+      );
     },
     removeRisuReplacer: oldApis.removeRisuReplacer,
     addRisuChatListener: async (mode: "output", func: Function) => {
@@ -1658,8 +1697,9 @@ const CRASH_GUARD_LEDGER_GRACE_MS = 10_000;
 let crashGuardLedgerClearTimer: ReturnType<typeof setTimeout> | null = null;
 
 export async function loadV3Plugins(plugins: PluginMetadata[]) {
+  // iterate over a copy: unloadV3Plugin removes the instance from v3PluginInstances
   await Promise.all(
-    v3PluginInstances.map(async (instance) => {
+    [...v3PluginInstances].map(async (instance) => {
       await unloadV3Plugin(instance.name);
     }),
   );
