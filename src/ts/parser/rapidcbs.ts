@@ -25,6 +25,10 @@ type RenderFn = (
   contextJson: string,
 ) => string;
 
+export type ResolveCbsBuiltin = (
+  name: "model" | "axmodel",
+) => string | undefined;
+
 type RapidCbsArg = {
   authorNoteContent?: string;
   chatID?: number;
@@ -169,6 +173,7 @@ function buildRapidCbsContext(
   arg: RapidCbsArg,
   resolvedChara: character | string | null,
   db: SettingsState,
+  resolveBuiltin?: ResolveCbsBuiltin,
 ) {
   const preset = presetStore.state;
   const { room, chat } = resolveRoom(arg);
@@ -316,6 +321,8 @@ function buildRapidCbsContext(
   const aiModel = preset?.aiModel ?? "";
   const subModel = preset?.subModel ?? "";
   const modelInfo = getModelInfo(aiModel);
+  const resolvedMainModel = resolveBuiltin?.("model") ?? aiModel;
+  const resolvedAuxModel = resolveBuiltin?.("axmodel") ?? subModel;
   const canPrefill =
     modelInfo.format === LLMFormat.Anthropic ||
     modelInfo.format === LLMFormat.AnthropicLegacy
@@ -385,8 +392,8 @@ function buildRapidCbsContext(
       full_name: modelInfo.name ?? modelInfo.id ?? "",
       short_name: modelInfo.shortName ?? modelInfo.name ?? modelInfo.id ?? "",
       internal_id: modelInfo.internalID ?? modelInfo.id ?? "",
-      main_model: aiModel,
-      aux_model: subModel,
+      main_model: resolvedMainModel,
+      aux_model: resolvedAuxModel,
       format: String(modelInfo.format ?? ""),
       provider: String(modelInfo.provider ?? ""),
       tokenizer: String(modelInfo.tokenizer ?? ""),
@@ -419,6 +426,7 @@ export function tryRenderWithRapidCBS(
   arg: RapidCbsArg,
   resolvedChara: character | string | null,
   db: SettingsState,
+  resolveBuiltin?: ResolveCbsBuiltin,
 ): string | null {
   if (!db?.useRapidCBS) {
     return null;
@@ -446,7 +454,7 @@ export function tryRenderWithRapidCBS(
     });
 
     const contextJson = JSON.stringify(
-      buildRapidCbsContext(da, arg, resolvedChara, db),
+      buildRapidCbsContext(da, arg, resolvedChara, db, resolveBuiltin),
     );
 
     const raw = wasmRender(da, optionsJson, contextJson);
