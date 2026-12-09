@@ -1974,7 +1974,25 @@ export function risuChatParser(
     }
   }
 
-  const rapidResult = tryRenderWithRapidCBS(da, arg, chara, db);
+  const rapidResult = tryRenderWithRapidCBS(da, arg, chara, db, (name) => {
+    initMatcher();
+    const cb = matcherMap.get(name);
+    if (!cb) return undefined;
+    const res = cb(
+      name,
+      {
+        chatID,
+        db,
+        chara,
+        rmVar: arg.rmVar ?? false,
+        cbsConditions: arg.cbsConditions ?? {},
+        chatTarget: arg.chatTarget,
+      },
+      [],
+      null,
+    );
+    return typeof res === "string" ? res : undefined;
+  });
   if (rapidResult !== null) {
     return rapidResult;
   }
