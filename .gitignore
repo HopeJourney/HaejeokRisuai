@@ -64,6 +64,7 @@ android-e2e/artifacts/
 /server/node/.tsbuild/
 /packages/backup-core/dist/
 /packages/protocol/dist/
+/packages/rapidcbs-wasm/target/
 
 
 .envrc

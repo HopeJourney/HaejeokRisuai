@@ -24,6 +24,7 @@ import { isTauri, isNodeServer, isCapacitor } from "src/ts/platform";
 import { BoundedCache } from "../memory/boundedCache";
 import { getImageCacheLimit } from "../memory/imageCacheLimits";
 import { getChatVar, setChatVar, getGlobalChatVar } from "./chatVar.svelte";
+import { tryRenderWithRapidCBS } from "./rapidcbs";
 import { processScriptFull } from "../process/scripts";
 import { get } from "svelte/store";
 import css, {
@@ -1975,6 +1976,11 @@ export function risuChatParser(
     if (!selchar) {
       chara = "bot";
     }
+  }
+
+  const rapidResult = tryRenderWithRapidCBS(da, arg, chara, db);
+  if (rapidResult !== null) {
+    return rapidResult;
   }
 
   let pointer = 0;
