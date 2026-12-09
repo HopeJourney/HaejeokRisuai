@@ -332,12 +332,10 @@ export async function renderLogHtml(
   try {
     await waitForChatsRenderReady(container, chatMessages.length);
     if (settings.replacementRules && settings.replacementRules.length > 0) {
-      container.querySelectorAll<HTMLElement>(".chattext").forEach((el) => {
-        applyReplacements(el, settings.replacementRules);
-        if (!settings.allowHtmlRendering) {
-          el.querySelectorAll("script").forEach((s) => s.remove());
-        }
-      });
+      applyReplacements(container, settings.replacementRules);
+      if (!settings.allowHtmlRendering) {
+        container.querySelectorAll("script").forEach((s) => s.remove());
+      }
     }
     if (settings.embedImages !== false) {
       await embedContainerImages(container);
