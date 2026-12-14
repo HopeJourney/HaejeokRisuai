@@ -1,0 +1,568 @@
+<script lang="ts">
+    import { onMount, tick } from "svelte";
+    import {
+        SparklesIcon,
+        SettingsIcon,
+        RotateCcwIcon,
+        Trash2Icon,
+        XIcon,
+        StethoscopeIcon,
+        RefreshCwIcon,
+        SendIcon,
+        SquareIcon,
+        CopyIcon,
+        Maximize2Icon,
+        Minimize2Icon,
+        FileSearchIcon,
+        CheckCheckIcon,
+    } from "@lucide/svelte";
+    import { DynamicGUI, MobileGUI, selectedCharID, settingsOpen, CharConfigSubMenu } from "src/ts/stores.svelte";
+    import { characterStore, moduleStore } from "src/ts/stores/domain";
+    import { risuHelperStore } from "src/ts/risuHelper/helperStore.svelte";
+    import { getQuickPromptsForContext } from "src/ts/risuHelper/knowledge";
+    import { CHAR_FIELD_META, type HelperTarget } from "src/ts/risuHelper/types";
+    import RisuHelperProposalCard from "./RisuHelperProposalCard.svelte";
+    import RisuHelperSettings from "./RisuHelperSettings.svelte";
+
+    let inputVal = $state("");
+    let chatScrollEl = $state<HTMLDivElement | null>(null);
+    let dragging = $state(false);
+
+    const isMobileOverlay = $derived($DynamicGUI || $MobileGUI);
+    const panelWidth = $derived(
+        risuHelperStore.settings.wideMode
+            ? Math.min(760, Math.max(480, risuHelperStore.settings.dockWidth + 200))
+            : Math.min(640, Math.max(320, risuHelperStore.settings.dockWidth)),
+    );
+
+    const quickPrompts = $derived(getQuickPromptsForContext(risuHelperStore.context));
+    const activeChar = $derived($selectedCharID >= 0 ? characterStore.getCharacterByIndex($selectedCharID) : undefined);
+    const chatList = $derived(activeChar?.chats ?? []);
+
+    // Keep context fresh when character / screen changes while panel is open
+    $effect(() => {
+        void $selectedCharID;
+        void $settingsOpen;
+        void $CharConfigSubMenu;
+        if (risuHelperStore.open) {
+            void risuHelperStore.refreshContext();
+        }
+    });
+
+    // Auto-scroll chat to bottom on new messages
+    $effect(() => {
+        const len = risuHelperStore.messages.length;
+        const lastContent = risuHelperStore.messages[len - 1]?.content?.length ?? 0;
+        void len;
+        void lastContent;
+        void tick().then(() => {
+            if (chatScrollEl) {
+                chatScrollEl.scrollTop = chatScrollEl.scrollHeight;
+            }
+        });
+    });
+
+    function handleTargetSelect(e: Event) {
+        const val = (e.currentTarget as HTMLSelectElement).value;
+        if (!val || val === "auto") {
+            risuHelperStore.setManualTarget(null);
+            return;
+        }
+        const [kind, sub] = val.split(":");
+        let target: HelperTarget = { targetKind: "general" };
+        if (kind === "char_field") {
+            target = { targetKind: "char_field", fieldKey: sub || "desc" };
+        } else if (kind === "chat_input") {
+            target = { targetKind: "chat_input", fieldKey: "input" };
+        } else if (kind === "chat_note") {
+            target = { targetKind: "chat_note", fieldKey: "note" };
+        } else if (kind === "char_lua") {
+            target = { targetKind: "char_lua" };
+        } else if (kind === "char_lorebook") {
+            target = { targetKind: "char_lorebook", loreScope: "character" };
+        } else if (kind === "persona") {
+            target = { targetKind: "persona", fieldKey: "personaPrompt" };
+        } else if (kind === "config") {
+            target = { targetKind: "config", fieldKey: sub || undefined };
+        } else if (kind === "module_lua") {
+            target = { targetKind: "module_lua", moduleIndex: Number(sub || 0) };
+        }
+        risuHelperStore.setManualTarget(target);
+    }
+
+    const currentSelectValue = $derived.by(() => {
+        const m = risuHelperStore.manualTarget;
+        if (!m) return "auto";
+        if (m.targetKind === "char_field") return `char_field:${m.fieldKey || "desc"}`;
+        if (m.targetKind === "config" && m.fieldKey) return `config:${m.fieldKey}`;
+        if (m.targetKind === "module_lua") return `module_lua:${m.moduleIndex ?? 0}`;
+        return m.targetKind;
+    });
+
+    async function submitInput() {
+        const val = inputVal.trim();
+        if (!val || risuHelperStore.busy) return;
+        inputVal = "";
+        await risuHelperStore.sendMessage(val);
+    }
+
+    function copyText(text: string) {
+        if (navigator?.clipboard?.writeText) {
+            void navigator.clipboard.writeText(text).then(() => {
+                risuHelperStore.showToast("클립보드에 복사했습니다.");
+            });
+        }
+    }
+
+    function startResize(e: PointerEvent) {
+        if (isMobileOverlay) return;
+        dragging = true;
+        const startX = e.clientX;
+        const startW = risuHelperStore.settings.dockWidth;
+
+        const onMove = (ev: PointerEvent) => {
+            const delta = startX - ev.clientX;
+            const next = Math.max(320, Math.min(640, startW + delta));
+            risuHelperStore.updateSettings({ dockWidth: next, wideMode: false });
+        };
+        const onUp = () => {
+            dragging = false;
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+    }
+
+    onMount(() => {
+        void risuHelperStore.refreshContext();
+    });
+</script>
+
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<aside
+    data-risu-helper-panel="true"
+    class={isMobileOverlay
+        ? "fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[1px]"
+        : "relative h-full shrink-0 flex border-l border-darkborderc bg-bgcolor text-textcolor"}
+    style={isMobileOverlay ? undefined : `width: ${panelWidth}px;`}
+    onclick={isMobileOverlay ? () => risuHelperStore.setOpen(false) : undefined}
+>
+    {#if !isMobileOverlay}
+        <div
+            class="w-1.5 h-full cursor-col-resize hover:bg-textcolor/20 transition-colors shrink-0 {dragging ? 'bg-textcolor/30' : ''}"
+            title="드래그하여 너비 조절"
+            onpointerdown={startResize}
+        ></div>
+    {/if}
+
+    <div
+        class={isMobileOverlay
+            ? "w-full max-w-[520px] h-full flex flex-col bg-bgcolor text-textcolor border-l border-darkborderc shadow-2xl"
+            : "flex-1 min-w-0 h-full flex flex-col bg-bgcolor text-textcolor"}
+        onclick={(e) => e.stopPropagation()}
+    >
+        <!-- Header -->
+        <header class="flex items-center justify-between gap-2 px-3 py-2 bg-darkbg border-b border-darkborderc shrink-0">
+            <div class="flex items-center gap-2 min-w-0">
+                <div class="w-6 h-6 rounded-md bg-selected border border-borderc flex items-center justify-center shrink-0">
+                    <SparklesIcon size={14} class="text-textcolor" />
+                </div>
+                <div class="min-w-0">
+                    <div class="text-xs font-bold text-textcolor truncate">RisuHelper</div>
+                    <div class="text-[10px] text-textcolor2 truncate">
+                        {risuHelperStore.settings.modelMode === "submodel" ? "보조 모델" : "메인 모델"}
+                    </div>
+                </div>
+            </div>
+
+            <div class="flex items-center gap-1 shrink-0">
+                <button
+                    type="button"
+                    class="p-1.5 rounded-md hover:bg-selected text-textcolor2 hover:text-textcolor transition-colors cursor-pointer"
+                    title="워크스페이스 건강검진"
+                    onclick={() => void risuHelperStore.runWorkspaceAudit()}
+                >
+                    <StethoscopeIcon size={14} />
+                </button>
+                <button
+                    type="button"
+                    class="p-1.5 rounded-md hover:bg-selected text-textcolor2 hover:text-textcolor transition-colors cursor-pointer disabled:opacity-40"
+                    title="최근 LLM 요청 로그 첨부 (1회성)"
+                    onclick={() => risuHelperStore.attachLatestFetchLog()}
+                >
+                    <FileSearchIcon size={14} />
+                </button>
+                <button
+                    type="button"
+                    class="p-1.5 rounded-md hover:bg-selected text-textcolor2 hover:text-textcolor transition-colors cursor-pointer disabled:opacity-35"
+                    title={`마지막 변경 되돌리기 (${risuHelperStore.undoCount})`}
+                    disabled={risuHelperStore.undoCount === 0}
+                    onclick={() => void risuHelperStore.undoLatest()}
+                >
+                    <RotateCcwIcon size={14} />
+                </button>
+                {#if !isMobileOverlay}
+                    <button
+                        type="button"
+                        class="p-1.5 rounded-md hover:bg-selected text-textcolor2 hover:text-textcolor transition-colors cursor-pointer"
+                        title={risuHelperStore.settings.wideMode ? "기본 너비" : "넓게 보기"}
+                        onclick={() => risuHelperStore.updateSettings({ wideMode: !risuHelperStore.settings.wideMode })}
+                    >
+                        {#if risuHelperStore.settings.wideMode}
+                            <Minimize2Icon size={14} />
+                        {:else}
+                            <Maximize2Icon size={14} />
+                        {/if}
+                    </button>
+                {/if}
+                <button
+                    type="button"
+                    class="p-1.5 rounded-md hover:bg-selected text-textcolor2 hover:text-textcolor transition-colors cursor-pointer {risuHelperStore.settingsOpen ? 'bg-selected text-textcolor' : ''}"
+                    title="설정"
+                    onclick={() => { risuHelperStore.settingsOpen = !risuHelperStore.settingsOpen; }}
+                >
+                    <SettingsIcon size={14} />
+                </button>
+                <button
+                    type="button"
+                    class="p-1.5 rounded-md hover:bg-selected text-textcolor2 hover:text-textcolor transition-colors cursor-pointer"
+                    title="대화 초기화"
+                    onclick={() => risuHelperStore.clearConversation()}
+                >
+                    <Trash2Icon size={14} />
+                </button>
+                <button
+                    type="button"
+                    class="p-1.5 rounded-md hover:bg-selected text-textcolor2 hover:text-textcolor transition-colors cursor-pointer"
+                    title="닫기"
+                    onclick={() => risuHelperStore.setOpen(false)}
+                >
+                    <XIcon size={15} />
+                </button>
+            </div>
+        </header>
+
+        <!-- Settings Drawer -->
+        {#if risuHelperStore.settingsOpen}
+            <RisuHelperSettings />
+        {/if}
+
+        <!-- Context Bar -->
+        <div class="px-2.5 py-2 bg-darkbg/60 border-b border-darkborderc space-y-1.5 shrink-0 text-xs">
+            <div class="flex items-center gap-1.5">
+                <select
+                    class="flex-1 min-w-0 rounded-md bg-bgcolor border border-darkborderc px-2 py-1 text-xs text-textcolor"
+                    value={currentSelectValue}
+                    onchange={handleTargetSelect}
+                    aria-label="편집 대상 선택"
+                >
+                    <option value="auto">자동 감지 · {risuHelperStore.context.labelText}</option>
+                    <optgroup label="채팅 · 대필">
+                        <option value="chat_input">채팅 입력창 (유저 대필)</option>
+                        <option value="chat_note">작가의 노트</option>
+                    </optgroup>
+                    <optgroup label="캐릭터 설정">
+                        {#each Object.entries(CHAR_FIELD_META) as [key, meta]}
+                            <option value={`char_field:${key}`}>{meta.label}</option>
+                        {/each}
+                    </optgroup>
+                    <optgroup label="로어북 · 스크립트 · 페르소나">
+                        <option value="char_lorebook">캐릭터 로어북</option>
+                        <option value="char_lua">캐릭터 Lua 트리거</option>
+                        <option value="persona">현재 페르소나</option>
+                    </optgroup>
+                    {#if moduleStore.list.length > 0}
+                        <optgroup label="모듈 Lua">
+                            {#each moduleStore.list as mod, idx}
+                                <option value={`module_lua:${idx}`}>모듈 · {mod.name}</option>
+                            {/each}
+                        </optgroup>
+                    {/if}
+                    <optgroup label="설정">
+                        <option value="config">설정 / 컨피그</option>
+                        <option value="config:customCSS">커스텀 CSS</option>
+                        <option value="config:guiHTML">채팅 HTML (guiHTML)</option>
+                    </optgroup>
+                </select>
+
+                <button
+                    type="button"
+                    class="p-1.5 rounded-md bg-darkbutton hover:bg-selected border border-darkborderc text-textcolor2 hover:text-textcolor cursor-pointer shrink-0"
+                    title="현재 화면 상태 새로고침"
+                    onclick={() => void risuHelperStore.refreshContext()}
+                >
+                    <RefreshCwIcon size={13} />
+                </button>
+            </div>
+
+            {#if chatList.length > 1}
+                <div class="flex items-center gap-1.5 text-[11px] text-textcolor2">
+                    <span class="shrink-0">참조 채팅:</span>
+                    <select
+                        class="flex-1 min-w-0 rounded bg-bgcolor border border-darkborderc px-1.5 py-0.5 text-[11px] text-textcolor"
+                        value={risuHelperStore.referenceChatIndex === null ? "" : String(risuHelperStore.referenceChatIndex)}
+                        onchange={(e) => {
+                            const v = (e.currentTarget as HTMLSelectElement).value;
+                            risuHelperStore.referenceChatIndex = v === "" ? null : Number(v);
+                        }}
+                    >
+                        <option value="">선택 안 함</option>
+                        {#each chatList as ch, idx}
+                            <option value={String(idx)}>#{idx + 1} {ch.name || `채팅 #${idx + 1}`}</option>
+                        {/each}
+                    </select>
+                </div>
+            {/if}
+
+            {#if risuHelperStore.attachedFetchLog}
+                <div class="flex items-center justify-between gap-2 rounded bg-bgcolor border border-darkborderc px-2 py-1 text-[11px] text-textcolor2">
+                    <span class="truncate">🔍 요청 로그 첨부됨 (1회 전송 후 해제)</span>
+                    <button
+                        type="button"
+                        class="text-textcolor hover:underline cursor-pointer shrink-0"
+                        onclick={() => { risuHelperStore.attachedFetchLog = null; }}
+                    >해제</button>
+                </div>
+            {/if}
+
+            {#if risuHelperStore.snapshot?.ok && (risuHelperStore.snapshot.orphanedLoreCount ?? 0) > 0}
+                <div class="rounded-md border border-draculared/40 bg-draculared/10 p-2 space-y-1.5 text-[11px] text-draculared">
+                    <div>
+                        🛟 {risuHelperStore.snapshot.orphanedLoreScopeLabel}에서 잘못된 폴더 연결로 숨겨진 로어북 {risuHelperStore.snapshot.orphanedLoreCount}개를 발견했습니다.
+                    </div>
+                    <button
+                        type="button"
+                        class="px-2 py-1 rounded bg-selected hover:bg-textcolor/20 text-textcolor font-semibold cursor-pointer"
+                        onclick={() => void risuHelperStore.recoverOrphanedLorebooks()}
+                    >
+                        최상위로 복구하기
+                    </button>
+                </div>
+            {/if}
+
+            {#if risuHelperStore.snapshot?.ok && risuHelperStore.snapshot.content}
+                {@const content = risuHelperStore.snapshot.content}
+                <details class="rounded border border-darkborderc bg-bgcolor/80 px-2 py-1 text-[11px]">
+                    <summary class="cursor-pointer text-textcolor2 select-none hover:text-textcolor">
+                        현재 원문 미리보기 ({content.length.toLocaleString()}자)
+                    </summary>
+                    <pre class="mt-1.5 max-h-32 overflow-auto font-mono text-[11px] text-textcolor/90 whitespace-pre-wrap break-words">{content.slice(0, 3000)}{content.length > 3000 ? "\n…(일부 생략)" : ""}</pre>
+                </details>
+            {:else if risuHelperStore.snapshot && !risuHelperStore.snapshot.ok}
+                <div class="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-300">
+                    {risuHelperStore.snapshot.reason}
+                </div>
+            {/if}
+        </div>
+
+        <!-- Chat Area -->
+        <div bind:this={chatScrollEl} class="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
+            {#if risuHelperStore.messages.length === 0}
+                <div class="h-full flex flex-col items-center justify-center text-center px-3 gap-3 text-textcolor2">
+                    <div class="w-10 h-10 rounded-xl bg-darkbg border border-darkborderc flex items-center justify-center">
+                        <SparklesIcon size={20} class="text-textcolor" />
+                    </div>
+                    <div class="space-y-1">
+                        <div class="text-sm font-semibold text-textcolor">
+                            {risuHelperStore.snapshot?.label || risuHelperStore.context.labelText}
+                        </div>
+                        <p class="text-xs leading-relaxed max-w-[300px]">
+                            사용법·설정을 질문하거나, 캐릭터 설명·로어북·Lua·정규식·페르소나 편집 및 대필을 요청해 보세요.
+                        </p>
+                    </div>
+                    <div class="flex flex-wrap justify-center gap-1.5 pt-1">
+                        {#each quickPrompts as chip}
+                            <button
+                                type="button"
+                                class="px-2.5 py-1 rounded-full bg-darkbutton hover:bg-selected border border-darkborderc text-xs text-textcolor transition-colors cursor-pointer"
+                                onclick={() => void risuHelperStore.sendMessage(chip.prompt)}
+                            >
+                                {chip.label}
+                            </button>
+                        {/each}
+                    </div>
+                </div>
+            {:else}
+                {#each risuHelperStore.messages as msg (msg.id)}
+                    {#if msg.role === "user"}
+                        <div class="flex justify-end">
+                            <div class="max-w-[88%] rounded-xl rounded-br-xs bg-selected border border-borderc px-3 py-2 text-xs text-textcolor whitespace-pre-wrap break-words">
+                                {msg.content}
+                            </div>
+                        </div>
+                    {:else}
+                        <div class="space-y-2">
+                            <div class="rounded-xl rounded-bl-xs bg-darkbg border border-darkborderc overflow-hidden">
+                                <div class="flex items-center justify-between gap-2 px-2.5 py-1 bg-bgcolor/50 border-b border-darkborderc text-[11px] text-textcolor2">
+                                    <div class="flex items-center gap-1.5 min-w-0 truncate">
+                                        {#if msg.streaming}
+                                            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+                                            <span>{msg.progressLabel || "응답 생성 중..."}</span>
+                                        {:else if msg.error}
+                                            <span class="text-draculared font-semibold">오류</span>
+                                        {:else}
+                                            <span class="font-semibold text-textcolor/85">RisuHelper</span>
+                                            {#if msg.loopMeta}
+                                                <span class="text-[10px] text-textcolor2/80 truncate">
+                                                    · 호출 {msg.loopMeta.callsUsed}/{msg.loopMeta.maxCalls}
+                                                    {#if msg.loopMeta.toolRuns.length > 0}
+                                                        · 도구 {msg.loopMeta.toolRuns.length}건
+                                                    {/if}
+                                                    {#if msg.loopMeta.repairedCount > 0}
+                                                        · 자동수정 {msg.loopMeta.repairedCount}회
+                                                    {/if}
+                                                </span>
+                                            {/if}
+                                        {/if}
+                                    </div>
+                                    {#if !msg.streaming && !msg.error && msg.content}
+                                        <div class="flex items-center gap-1 shrink-0">
+                                            <button
+                                                type="button"
+                                                class="px-1.5 py-0.5 rounded hover:bg-selected text-[10px] cursor-pointer"
+                                                onclick={() => { msg.rawView = !msg.rawView; }}
+                                            >
+                                                {msg.rawView ? "일반" : "원문"}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="p-0.5 rounded hover:bg-selected cursor-pointer"
+                                                title="복사"
+                                                onclick={() => copyText(msg.rawText || msg.content)}
+                                            >
+                                                <CopyIcon size={12} />
+                                            </button>
+                                        </div>
+                                    {/if}
+                                </div>
+
+                                <div class="p-2.5 text-xs leading-relaxed text-textcolor">
+                                    {#if msg.error}
+                                        <div class="text-draculared whitespace-pre-wrap break-words">{msg.error}</div>
+                                    {:else if msg.rawView}
+                                        <pre class="font-mono text-[11px] whitespace-pre-wrap break-words text-textcolor/90">{msg.rawText || msg.content}</pre>
+                                    {:else}
+                                        <div class="whitespace-pre-wrap break-words">{msg.content}</div>
+                                    {/if}
+                                </div>
+
+                                {#if !msg.streaming && msg.loopMeta && (msg.loopMeta.toolRuns.length > 0 || msg.loopMeta.repairedCount > 0)}
+                                    <details class="border-t border-darkborderc bg-bgcolor/40 px-2.5 py-1.5 text-[11px] text-textcolor2">
+                                        <summary class="cursor-pointer select-none hover:text-textcolor">
+                                            자동 단계 내역 (읽기 도구 {msg.loopMeta.toolRuns.length}건 · 자동 수정 {msg.loopMeta.repairedCount}회)
+                                        </summary>
+                                        <ul class="mt-1 space-y-0.5 font-mono text-[10px]">
+                                            {#each msg.loopMeta.toolRuns as run}
+                                                <li class={run.ok ? "text-emerald-400" : "text-draculared"}>
+                                                    {run.ok ? "✓" : "✗"} [호출 {run.call}] {run.label}{run.error ? ` — ${run.error}` : ""}
+                                                </li>
+                                            {/each}
+                                            {#each msg.loopMeta.repairHistory as rep}
+                                                {#each rep.reasons as reason}
+                                                    <li class="text-amber-300">↻ [호출 {rep.call}] {reason}</li>
+                                                {/each}
+                                            {/each}
+                                        </ul>
+                                    </details>
+                                {/if}
+                            </div>
+
+                            {#if msg.parseErrors?.length}
+                                {#each msg.parseErrors as pe}
+                                    <div class="rounded-md border border-draculared/40 bg-draculared/10 px-2.5 py-1.5 text-[11px] text-draculared">
+                                        제안 파싱 실패: {pe.error}
+                                    </div>
+                                {/each}
+                            {/if}
+
+                            {#if msg.proposals?.length}
+                                {@const pendingCount = msg.proposals.filter((p) => p.status === "pending" && p.preview.ok && !p.preview.noOp && !p.preview.destructive).length}
+                                {#if pendingCount >= 2 || msg.groupId}
+                                    <div class="flex items-center gap-1.5 flex-wrap">
+                                        {#if pendingCount >= 2}
+                                            <button
+                                                type="button"
+                                                class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-selected hover:bg-textcolor/20 border border-borderc text-textcolor cursor-pointer disabled:opacity-45"
+                                                disabled={risuHelperStore.busy || risuHelperStore.applyingGroup}
+                                                onclick={() => void risuHelperStore.applyAllProposals(msg.id)}
+                                            >
+                                                <CheckCheckIcon size={12} />
+                                                <span>모두 적용 ({pendingCount})</span>
+                                            </button>
+                                        {/if}
+                                        {#if msg.groupId}
+                                            <button
+                                                type="button"
+                                                class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] bg-darkbutton hover:bg-selected border border-darkborderc text-draculared cursor-pointer"
+                                                onclick={() => void risuHelperStore.undoProposalGroup(msg.id)}
+                                            >
+                                                <RotateCcwIcon size={12} />
+                                                <span>묶음 되돌리기</span>
+                                            </button>
+                                        {/if}
+                                    </div>
+                                {/if}
+
+                                {#each msg.proposals as item (item.id)}
+                                    <RisuHelperProposalCard
+                                        {item}
+                                        busy={risuHelperStore.busy || risuHelperStore.applyingGroup}
+                                        onApply={() => void risuHelperStore.applyProposal(msg.id, item.id)}
+                                        onUndo={() => void risuHelperStore.undoProposal(msg.id, item.id)}
+                                    />
+                                {/each}
+                            {/if}
+                        </div>
+                    {/if}
+                {/each}
+            {/if}
+        </div>
+
+        <!-- Toast -->
+        {#if risuHelperStore.toastText}
+            <div class="mx-3 mb-2 rounded-md bg-darkbg border border-borderc px-3 py-1.5 text-[11px] text-textcolor shadow-md">
+                {risuHelperStore.toastText}
+            </div>
+        {/if}
+
+        <!-- Composer -->
+        <div class="p-2.5 bg-darkbg border-t border-darkborderc shrink-0">
+            <div class="flex items-end gap-2">
+                <textarea
+                    bind:value={inputVal}
+                    rows={2}
+                    placeholder="질문하거나 편집·생성·대필을 요청하세요 (Ctrl+Enter)"
+                    class="flex-1 min-w-0 resize-none rounded-lg bg-bgcolor border border-darkborderc px-2.5 py-2 text-xs text-textcolor placeholder:text-textcolor2/60 focus:outline-none focus:border-borderc max-h-36"
+                    onkeydown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                            e.preventDefault();
+                            void submitInput();
+                        }
+                    }}
+                ></textarea>
+                {#if risuHelperStore.busy}
+                    <button
+                        type="button"
+                        class="h-9 px-3 rounded-lg bg-draculared/20 hover:bg-draculared/30 border border-draculared/50 text-draculared text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        onclick={() => risuHelperStore.stopGeneration()}
+                    >
+                        <SquareIcon size={13} />
+                        <span>중단</span>
+                    </button>
+                {:else}
+                    <button
+                        type="button"
+                        class="h-9 px-3 rounded-lg bg-selected hover:bg-textcolor/20 border border-borderc text-textcolor text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 shrink-0"
+                        disabled={!inputVal.trim()}
+                        onclick={() => void submitInput()}
+                    >
+                        <SendIcon size={13} />
+                        <span>전송</span>
+                    </button>
+                {/if}
+            </div>
+        </div>
+    </div>
+</aside>

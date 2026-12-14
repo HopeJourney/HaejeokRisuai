@@ -24,6 +24,8 @@
     import { shouldHideAndroidNavigationBar } from './ts/android/androidNavigationBar';
     import { routeAndroidNativeEntry } from './ts/android/androidNativeEntryRouter';
     import { refreshAndroidNativeSurfaces } from './ts/android/androidNativeSurfaces';
+    import { risuHelperBridge } from './ts/risuHelper/state.svelte';
+    import RisuHelperDockButton from './lib/Others/RisuHelper/RisuHelperDockButton.svelte';
 
 
   
@@ -98,6 +100,7 @@
                 return
             }
             if (assetManagerModalStore.open) { assetManagerModalStore.open = false; return }
+            if (risuHelperBridge.open) { risuHelperBridge.open = false; return }
             if (customSideBarConfigDialogStore.open) { customSideBarConfigDialogStore.open = false; return }
             if (irisStore.open) { irisStore.open = false; return }
             if (loadoutModalStore.open) { loadoutModalStore.open = false; return }
@@ -197,6 +200,7 @@
     const irisLoader = () => import('./lib/Others/IrisModal.svelte')
     const sidebarConfigLoader = () => import('./lib/Others/CustomSidebarConfig.svelte')
     const assetManagerLoader = () => import('./lib/Others/AssetManagerModal.svelte')
+    const risuHelperPanelLoader = () => import('./lib/Others/RisuHelper/RisuHelperPanel.svelte')
     const savePopupLoader = () => import('./lib/Others/SavePopupIcon.svelte')
 
     $effect(() => {
@@ -521,6 +525,12 @@
     {/if}
     {#if assetManagerModalStore.open}
         <LazyComponent loader={assetManagerLoader} />
+    {/if}
+    {#if $loadedStore && didFirstSetup && !detachedChatWindow && !aprilFools}
+        <RisuHelperDockButton />
+        {#if risuHelperBridge.open}
+            <LazyComponent loader={risuHelperPanelLoader} />
+        {/if}
     {/if}
 </main>
 
