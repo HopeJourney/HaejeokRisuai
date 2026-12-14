@@ -195,6 +195,7 @@ export function normalizeDatabaseDefaults(
   normalizeContentDatabaseSettings(data);
   normalizeProviderDatabaseSettings(data);
   normalizeFeatureDatabaseSettings(data);
+  data.enableRisuHelper ??= true;
   normalizeRuntimeDatabaseSettings(data, {
     hasPlugins: Array.isArray(data.plugins) && data.plugins.length > 0,
   });

@@ -317,6 +317,7 @@ export interface DatabaseSettings extends PresetSettings {
   falLoraScale: number;
   customCSS: string;
   betaMobileGUI: boolean;
+  enableRisuHelper?: boolean;
   statics: {
     messages: number;
     imports: number;
