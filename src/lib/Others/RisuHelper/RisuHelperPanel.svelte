@@ -23,6 +23,7 @@
     import { CHAR_FIELD_META, type HelperTarget } from "src/ts/risuHelper/types";
     import RisuHelperProposalCard from "./RisuHelperProposalCard.svelte";
     import RisuHelperSettings from "./RisuHelperSettings.svelte";
+    import RisuHelperMarkdown from "./RisuHelperMarkdown.svelte";
 
     let inputVal = $state("");
     let chatScrollEl = $state<HTMLDivElement | null>(null);
@@ -444,7 +445,7 @@
                                     {:else if msg.rawView}
                                         <pre class="font-mono text-[11px] whitespace-pre-wrap break-words text-textcolor/90">{msg.rawText || msg.content}</pre>
                                     {:else}
-                                        <div class="whitespace-pre-wrap break-words">{msg.content}</div>
+                                        <RisuHelperMarkdown content={msg.content} onCopy={copyText} />
                                     {/if}
                                 </div>
 
