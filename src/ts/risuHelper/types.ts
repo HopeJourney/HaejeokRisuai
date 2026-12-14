@@ -6,6 +6,7 @@
 
 export const RISU_HELPER_VERSION = "1.0.0-native";
 export const HELPER_SETTINGS_STORAGE_KEY = "risu_helper_settings_v1";
+export const HELPER_CHATS_STORAGE_KEY = "risu_helper_chats_v1";
 
 export const DEFAULT_MAX_CONTENT_CHARS = 60000;
 export const DEFAULT_GHOSTWRITE_CHAT_CHARS = 10000;
@@ -328,6 +329,14 @@ export interface HelperMessage {
   parseErrors?: Array<{ raw: string; error: string }>;
   loopMeta?: HelperLoopMeta;
   groupId?: string;
+}
+
+export interface HelperChatSession {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messages: HelperMessage[];
 }
 
 export type HelperModelMode = "model" | "submodel";
