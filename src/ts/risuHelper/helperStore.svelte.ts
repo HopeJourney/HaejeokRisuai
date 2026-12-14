@@ -84,6 +84,7 @@ function sanitizeSessionForStorage(session: HelperChatSession): HelperChatSessio
         content: m.content,
         rawText: m.rawText,
         error: m.error,
+        retryInput: m.retryInput,
         parseErrors: m.parseErrors,
         loopMeta: m.loopMeta,
         proposals: (m.proposals ?? []).map((p) => ({
@@ -364,6 +365,8 @@ class RisuHelperStore {
       content: "",
       streaming: true,
       progressLabel: "문맥 준비 중...",
+      activeToolRuns: [],
+      retryInput: text,
       proposals: [],
       parseErrors: [],
     };
@@ -373,8 +376,63 @@ class RisuHelperStore {
     session.updatedAt = Date.now();
     // Move active session to top of the list
     this.sessions = [session, ...this.sessions.filter((s) => s.id !== session.id)];
-    this.busy = true;
+    await this.executeAssistantTurn(session, assistantId, historySnapshot, text);
+  }
 
+  async retryMessage(msgId: string): Promise<void> {
+    if (this.busy) return;
+    const session = this.activeSession;
+    const idx = session.messages.findIndex((m) => m.id === msgId);
+    if (idx === -1) return;
+    const targetMsg = session.messages[idx];
+    if (targetMsg.role !== "assistant") return;
+
+    // Resolve the prompt from retryInput or the preceding user message
+    let promptText = targetMsg.retryInput || "";
+    let historyEndIdx = idx;
+    if (!promptText) {
+      for (let i = idx - 1; i >= 0; i--) {
+        if (session.messages[i].role === "user") {
+          promptText = session.messages[i].content;
+          historyEndIdx = i;
+          break;
+        }
+      }
+    } else if (idx > 0 && session.messages[idx - 1].role === "user") {
+      historyEndIdx = idx - 1;
+    }
+
+    if (!promptText.trim()) {
+      this.showToast("재시도할 원본 질문을 찾을 수 없습니다.");
+      return;
+    }
+
+    await this.refreshContext();
+    const historySnapshot = session.messages.slice(0, historyEndIdx);
+    session.messages[idx] = {
+      ...targetMsg,
+      content: "",
+      rawText: undefined,
+      error: undefined,
+      streaming: true,
+      progressLabel: "재시도 중...",
+      activeToolRuns: [],
+      proposals: [],
+      parseErrors: [],
+      loopMeta: undefined,
+      retryInput: promptText,
+    };
+
+    await this.executeAssistantTurn(session, msgId, historySnapshot, promptText);
+  }
+
+  private async executeAssistantTurn(
+    session: HelperChatSession,
+    assistantId: string,
+    historySnapshot: HelperMessage[],
+    userInput: string,
+  ): Promise<void> {
+    this.busy = true;
     const ac = new AbortController();
     this.abortController = ac;
 
@@ -400,7 +458,7 @@ class RisuHelperStore {
         snapshot: this.snapshot,
         extraContext,
         history: historySnapshot,
-        userInput: text,
+        userInput,
         modelMode: this.settings.modelMode,
         timeoutSeconds: this.settings.timeoutSeconds,
         maxCalls: this.settings.maxLlmCalls,
@@ -410,10 +468,12 @@ class RisuHelperStore {
         abortController: ac,
         onProgress: (label) => updateAssistant({ progressLabel: label }),
         onChunk: (chunkText) => updateAssistant({ content: chunkText }),
+        onToolRunsChange: (runs) => updateAssistant({ activeToolRuns: runs }),
       });
 
       updateAssistant({
         streaming: false,
+        activeToolRuns: undefined,
         content: result.prose || (result.proposals.length > 0 ? "아래 제안 카드를 검토한 뒤 적용해 주세요." : result.rawText),
         rawText: result.rawText,
         proposals: result.proposals,
@@ -423,6 +483,7 @@ class RisuHelperStore {
     } catch (err) {
       updateAssistant({
         streaming: false,
+        activeToolRuns: undefined,
         error: err instanceof Error ? err.message : String(err),
       });
     } finally {

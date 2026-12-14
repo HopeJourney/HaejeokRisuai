@@ -303,6 +303,8 @@ export interface HelperToolRun {
   call: number;
   tool: string;
   label: string;
+  detail?: string;
+  status?: "running" | "ok" | "error";
   ok: boolean;
   error?: string;
 }
@@ -323,7 +325,9 @@ export interface HelperMessage {
   rawText?: string;
   streaming?: boolean;
   progressLabel?: string;
+  activeToolRuns?: HelperToolRun[];
   error?: string;
+  retryInput?: string;
   rawView?: boolean;
   proposals?: ProposalItemState[];
   parseErrors?: Array<{ raw: string; error: string }>;

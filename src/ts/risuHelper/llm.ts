@@ -11,7 +11,7 @@ import { requestChatDataMain, type requestDataResponse } from "../process/reques
 import type { OpenAIChat } from "../process/index.svelte";
 import { buildSkillPromptSections } from "./knowledge";
 import { parseProposals, parseToolCalls } from "./parser";
-import { executeReadToolBatch, formatReadToolCatalog } from "./readTools";
+import { executeReadToolBatch, formatReadToolCatalog, formatToolCallSummary } from "./readTools";
 import type { NativeHelperAdapter } from "./nativeAdapter";
 import {
   DEFAULT_MAX_CONTENT_CHARS,
@@ -92,6 +92,43 @@ async function readNativeModelResponse(
   throw new Error("지원하지 않는 모델 응답 형식입니다.");
 }
 
+function isMalformedOrEmptyError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /MALFORMED_FUNCTION_CALL|empty\s*(?:response|message|output)|응답이\s*비어|빈\s*응답|finish[_\s-]*reason.*MALFORMED/i.test(msg);
+}
+
+/**
+ * Hides in-progress `risuhelper-tool` / `risuhelper-proposal` fenced blocks during streaming
+ * so the user sees clean prose + formatted tool cards instead of raw JSON payloads.
+ */
+function stripStreamingProtocolBlocks(raw: string): { prose: string; pendingKind: "tool" | "proposal" | null } {
+  const normalized = String(raw ?? "").replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  const out: string[] = [];
+  let inBlock: "tool" | "proposal" | null = null;
+  let fence = "";
+
+  for (const line of lines) {
+    if (!inBlock) {
+      const m = line.match(/^[ \t]*(`{3,})risuhelper-(tool|proposal)(?:\s|$)/);
+      if (m) {
+        inBlock = m[2] as "tool" | "proposal";
+        fence = m[1];
+        continue;
+      }
+      out.push(line);
+    } else {
+      const closeRe = new RegExp(`^[ \\t]*${fence}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        inBlock = null;
+        fence = "";
+      }
+    }
+  }
+
+  return { prose: out.join("\n").trim(), pendingKind: inBlock };
+}
+
 export async function callNativeModel(
   messages: OpenAIChat[],
   options: {
@@ -113,12 +150,18 @@ export async function callNativeModel(
       {
         formated: messages,
         bias: {},
+        tools: [],
+        rememberToolUsage: false,
         blockPlugins: false,
       },
       options.mode,
       options.abortController.signal,
     );
-    return await readNativeModelResponse(res, options.abortController.signal, options.onChunk);
+    const text = await readNativeModelResponse(res, options.abortController.signal, options.onChunk);
+    if (!text.trim()) {
+      throw new Error("모델이 빈 응답을 반환했습니다 (MALFORMED_FUNCTION_CALL 가능성).");
+    }
+    return text;
   } catch (err) {
     if (timedOut) {
       throw new Error(`모델 응답 대기 시간(${timeoutSec}초)이 초과되었습니다.`);
@@ -257,7 +300,7 @@ ${extraBlocks.join("\n\n")}
 [수정·생성 제안 프로토콜]
 1. 단순 질문·상담·설명 요청일 때는 자연어 답변만 작성하고 제안 블록을 출력하지 마세요.
 2. 사용자가 편집·수정·덮어쓰기·새로 생성·삭제·설정 변경을 요청할 때는 설명과 함께 \`\`\`risuhelper-proposal 블록을 포함하세요. 사용자가 UI에서 Diff를 검토하고 "적용" 버튼을 눌러야 실제 반영됩니다.
-3. 삭제(\`delete_*\`) 제안은 사용자가 명시적으로 삭제를 요청했을 때만 사용하고, JSON 헤더는 유효한 JSON으로 작성하세요.${dynamicRules}${dynamicSchemas}${rawDelimiterBlock}${readToolsBlock}`;
+3. 삭제(\`delete_*\`) 제안은 사용자가 명시적으로 삭제를 요청했을 때만 사용하고, JSON 헤더는 유효한 JSON으로 작성하세요. 네이티브 API function calling(tool_call)은 절대 호출하지 말고 반드시 일반 텍스트 마크다운 코드블록으로만 출력하세요.${dynamicRules}${dynamicSchemas}${rawDelimiterBlock}${readToolsBlock}`;
 
   const recentHistory: OpenAIChat[] = history
     .filter((m) => !m.error && !m.streaming)
@@ -290,6 +333,7 @@ export async function runHelperAgentLoop(params: {
   abortController: AbortController;
   onProgress?: (label: string) => void;
   onChunk?: (text: string) => void;
+  onToolRunsChange?: (runs: HelperToolRun[]) => void;
 }): Promise<{
   rawText: string;
   prose: string;
@@ -321,38 +365,95 @@ export async function runHelperAgentLoop(params: {
   let finalProposals: ProposalItemState[] = [];
   let finalParseErrors: Array<{ raw: string; error: string }> = [];
   let callsUsed = 0;
+  let malformedRetried = false;
 
   for (let call = 1; call <= maxCalls; call++) {
     callsUsed = call;
     totalPromptChars += conversation.reduce((acc, m) => acc + String(m.content || "").length, 0);
     params.onProgress?.(call === 1 ? "응답 생성 중..." : `추가 단계 처리 중 (${call}/${maxCalls})...`);
 
-    const raw = await callNativeModel(conversation, {
-      mode: params.modelMode,
-      timeoutSeconds: params.timeoutSeconds,
-      abortController: params.abortController,
-      onChunk: params.onChunk,
-    });
+    let raw = "";
+    try {
+      raw = await callNativeModel(conversation, {
+        mode: params.modelMode,
+        timeoutSeconds: params.timeoutSeconds,
+        abortController: params.abortController,
+        onChunk: (chunkText) => {
+          const { prose, pendingKind } = stripStreamingProtocolBlocks(chunkText);
+          if (pendingKind === "tool") {
+            params.onProgress?.("도구 호출 준비 중...");
+          } else if (pendingKind === "proposal") {
+            params.onProgress?.("수정 제안 작성 중...");
+          }
+          params.onChunk?.(prose);
+        },
+      });
+    } catch (err) {
+      if (!params.abortController.signal.aborted && !malformedRetried && isMalformedOrEmptyError(err)) {
+        malformedRetried = true;
+        params.onProgress?.("빈 응답(MALFORMED_FUNCTION_CALL) 감지 · 자동 재시도 중...");
+        const retryConv: OpenAIChat[] = [
+          ...conversation,
+          {
+            role: "user",
+            content:
+              "[시스템 재시도 안내] 직전 응답이 MALFORMED_FUNCTION_CALL 또는 빈 응답으로 중단되었습니다. " +
+              "네이티브 함수 호출을 절대 사용하지 말고, 일반 텍스트와 마크다운 코드블록만으로 다시 답변해 주세요.",
+          },
+        ];
+        raw = await callNativeModel(retryConv, {
+          mode: params.modelMode,
+          timeoutSeconds: params.timeoutSeconds,
+          abortController: params.abortController,
+          onChunk: (chunkText) => {
+            const { prose, pendingKind } = stripStreamingProtocolBlocks(chunkText);
+            if (pendingKind === "tool") params.onProgress?.("도구 호출 준비 중...");
+            else if (pendingKind === "proposal") params.onProgress?.("수정 제안 작성 중...");
+            params.onChunk?.(prose);
+          },
+        });
+      } else {
+        throw err;
+      }
+    }
     finalRaw = raw;
 
     const { textWithoutTools, toolCalls, toolErrors } = parseToolCalls(raw);
 
     // Execute Read-Only tools if requested and we still have calls left
     if (toolCalls.length > 0 && call < maxCalls) {
-      params.onProgress?.(`읽기 도구 ${toolCalls.length}건 조회 중...`);
+      const pendingRuns: HelperToolRun[] = toolCalls.slice(0, 6).map((tc) => {
+        const { label, detail } = formatToolCallSummary(tc);
+        return {
+          call,
+          tool: tc.tool,
+          label,
+          detail,
+          status: "running",
+          ok: false,
+        };
+      });
+      params.onProgress?.(`읽기 도구 ${pendingRuns.length}건 조회 중...`);
+      params.onToolRunsChange?.([...toolRuns, ...pendingRuns]);
+
       const batch = await executeReadToolBatch(params.adapter, toolCalls, {
         allowFetchLog: params.allowFetchLog,
       });
       for (const sid of batch.loadedSkillIds) extraSkillIds.add(sid);
-      for (const run of batch.runs) {
+      for (let i = 0; i < batch.runs.length; i++) {
+        const run = batch.runs[i];
+        const summary = pendingRuns[i];
         toolRuns.push({
           call,
           tool: run.tool,
-          label: run.label,
+          label: summary?.label || run.label,
+          detail: summary?.detail,
+          status: run.ok ? "ok" : "error",
           ok: run.ok,
           error: run.ok ? undefined : String(run.result?.error ?? "실패"),
         });
       }
+      params.onToolRunsChange?.([...toolRuns]);
 
       const followUp = [
         "[읽기 도구 실행 결과 — 참고 자료 전용]",
