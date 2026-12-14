@@ -423,7 +423,16 @@
             {:else}
                 {#each risuHelperStore.messages as msg (msg.id)}
                     {#if msg.role === "user"}
-                        <div class="flex justify-end">
+                        <div class="group flex items-end justify-end gap-1">
+                            <button
+                                type="button"
+                                class="p-1 rounded-md opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-selected text-textcolor2 hover:text-draculared transition-opacity cursor-pointer disabled:opacity-30 shrink-0"
+                                title="메시지 삭제"
+                                disabled={risuHelperStore.busy}
+                                onclick={() => risuHelperStore.deleteMessage(msg.id)}
+                            >
+                                <Trash2Icon size={12} />
+                            </button>
                             <div class="max-w-[88%] rounded-xl rounded-br-xs bg-selected border border-borderc px-3 py-2 text-xs text-textcolor whitespace-pre-wrap break-words">
                                 {msg.content}
                             </div>
@@ -453,32 +462,42 @@
                                             {/if}
                                         {/if}
                                     </div>
-                                    {#if !msg.streaming && msg.error}
-                                        <button
-                                            type="button"
-                                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-selected hover:bg-textcolor/20 text-textcolor text-[10px] font-semibold cursor-pointer disabled:opacity-40"
-                                            disabled={risuHelperStore.busy}
-                                            onclick={() => void risuHelperStore.retryMessage(msg.id)}
-                                        >
-                                            <RefreshCwIcon size={11} />
-                                            <span>재시도</span>
-                                        </button>
-                                    {:else if !msg.streaming && !msg.error && msg.content}
+                                    {#if !msg.streaming}
                                         <div class="flex items-center gap-1 shrink-0">
                                             <button
                                                 type="button"
-                                                class="px-1.5 py-0.5 rounded hover:bg-selected text-[10px] cursor-pointer"
-                                                onclick={() => { msg.rawView = !msg.rawView; }}
+                                                class="p-0.5 rounded hover:bg-selected text-textcolor2 hover:text-textcolor cursor-pointer disabled:opacity-40"
+                                                title="재응답"
+                                                disabled={risuHelperStore.busy}
+                                                onclick={() => void risuHelperStore.retryMessage(msg.id)}
                                             >
-                                                {msg.rawView ? "일반" : "원문"}
+                                                <RefreshCwIcon size={12} />
                                             </button>
+                                            {#if !msg.error && msg.content}
+                                                <button
+                                                    type="button"
+                                                    class="px-1.5 py-0.5 rounded hover:bg-selected text-[10px] cursor-pointer"
+                                                    onclick={() => { msg.rawView = !msg.rawView; }}
+                                                >
+                                                    {msg.rawView ? "서식" : "원문"}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    class="p-0.5 rounded hover:bg-selected cursor-pointer"
+                                                    title="복사"
+                                                    onclick={() => copyText(msg.rawText || msg.content)}
+                                                >
+                                                    <CopyIcon size={12} />
+                                                </button>
+                                            {/if}
                                             <button
                                                 type="button"
-                                                class="p-0.5 rounded hover:bg-selected cursor-pointer"
-                                                title="복사"
-                                                onclick={() => copyText(msg.rawText || msg.content)}
+                                                class="p-0.5 rounded hover:bg-selected text-textcolor2 hover:text-draculared cursor-pointer disabled:opacity-40"
+                                                title="메시지 삭제"
+                                                disabled={risuHelperStore.busy}
+                                                onclick={() => risuHelperStore.deleteMessage(msg.id)}
                                             >
-                                                <CopyIcon size={12} />
+                                                <Trash2Icon size={12} />
                                             </button>
                                         </div>
                                     {/if}
