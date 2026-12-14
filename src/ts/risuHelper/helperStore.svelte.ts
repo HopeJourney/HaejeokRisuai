@@ -1,6 +1,6 @@
 /**
  * RisuHelper Native Integration — Reactive Svelte 5 Store & Controller
- * Manages panel open/dock state, settings persistence, conversation messages,
+ * Manages panel open/dock state, settings persistence, multi-session chat history,
  * proposal application, Undo history, and chat input fill bridge.
  */
 
@@ -11,7 +11,9 @@ import { runHelperAgentLoop } from "./llm";
 import { NativeHelperAdapter } from "./nativeAdapter";
 import {
   DEFAULT_HELPER_SETTINGS,
+  HELPER_CHATS_STORAGE_KEY,
   HELPER_SETTINGS_STORAGE_KEY,
+  type HelperChatSession,
   type HelperContext,
   type HelperMessage,
   type HelperSettings,
@@ -19,6 +21,9 @@ import {
   type HelperTarget,
   type ProposalItemState,
 } from "./types";
+
+const MAX_SAVED_SESSIONS = 30;
+const DEFAULT_CHAT_TITLE = "새 채팅";
 
 function loadSavedSettings(): HelperSettings {
   if (typeof localStorage === "undefined") return { ...DEFAULT_HELPER_SETTINGS };
@@ -44,6 +49,105 @@ function saveSettingsToStorage(settings: HelperSettings): void {
   }
 }
 
+function createEmptySession(): HelperChatSession {
+  const now = Date.now();
+  return {
+    id: uuidv4(),
+    title: DEFAULT_CHAT_TITLE,
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+  };
+}
+
+function makeTitleFromMessage(text: string): string {
+  const singleLine = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (!singleLine) return DEFAULT_CHAT_TITLE;
+  return singleLine.length > 28 ? singleLine.slice(0, 28) + "…" : singleLine;
+}
+
+/**
+ * Strips transient streaming state & oversized before/after raw copies before persisting
+ * so localStorage stays compact on low-RAM Android devices.
+ */
+function sanitizeSessionForStorage(session: HelperChatSession): HelperChatSession {
+  return {
+    id: session.id,
+    title: session.title || DEFAULT_CHAT_TITLE,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    messages: (session.messages ?? [])
+      .filter((m) => !m.streaming)
+      .map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        rawText: m.rawText,
+        error: m.error,
+        parseErrors: m.parseErrors,
+        loopMeta: m.loopMeta,
+        proposals: (m.proposals ?? []).map((p) => ({
+          ...p,
+          // Undo closures are in-memory only; clear stale undoId across reloads
+          undoId: undefined,
+          preview: {
+            ...p.preview,
+            beforeText: undefined,
+            afterText: undefined,
+            diffLines: p.preview.diffLines?.slice(0, 120),
+          },
+        })),
+      })),
+  };
+}
+
+function loadSavedSessions(): { sessions: HelperChatSession[]; activeId: string } {
+  if (typeof localStorage === "undefined") {
+    const initial = createEmptySession();
+    return { sessions: [initial], activeId: initial.id };
+  }
+  try {
+    const raw = localStorage.getItem(HELPER_CHATS_STORAGE_KEY);
+    if (!raw) {
+      const initial = createEmptySession();
+      return { sessions: [initial], activeId: initial.id };
+    }
+    const parsed = JSON.parse(raw) as { sessions?: HelperChatSession[]; activeId?: string };
+    const list = Array.isArray(parsed?.sessions)
+      ? parsed.sessions.filter((s) => s && typeof s.id === "string" && Array.isArray(s.messages))
+      : [];
+    if (list.length === 0) {
+      const initial = createEmptySession();
+      return { sessions: [initial], activeId: initial.id };
+    }
+    const activeId =
+      typeof parsed.activeId === "string" && list.some((s) => s.id === parsed.activeId)
+        ? parsed.activeId
+        : list[0].id;
+    return { sessions: list.slice(0, MAX_SAVED_SESSIONS), activeId };
+  } catch {
+    const initial = createEmptySession();
+    return { sessions: [initial], activeId: initial.id };
+  }
+}
+
+function saveSessionsToStorage(sessions: HelperChatSession[], activeId: string): void {
+  if (typeof localStorage === "undefined") return;
+  let list = sessions.slice(0, MAX_SAVED_SESSIONS).map(sanitizeSessionForStorage);
+  while (list.length > 0) {
+    try {
+      localStorage.setItem(HELPER_CHATS_STORAGE_KEY, JSON.stringify({ sessions: list, activeId }));
+      return;
+    } catch {
+      // Evict oldest non-active session if quota is tight
+      if (list.length <= 1) return;
+      const dropIdx = list.findLastIndex((s) => s.id !== activeId);
+      if (dropIdx === -1) return;
+      list.splice(dropIdx, 1);
+    }
+  }
+}
+
 class RisuHelperStore {
   get open(): boolean {
     return risuHelperBridge.open;
@@ -51,9 +155,12 @@ class RisuHelperStore {
   set open(value: boolean) {
     risuHelperBridge.open = value;
   }
+
   settingsOpen = $state(false);
+  chatListOpen = $state(false);
   settings = $state<HelperSettings>(loadSavedSettings());
-  messages = $state<HelperMessage[]>([]);
+  sessions = $state<HelperChatSession[]>([]);
+  activeSessionId = $state("");
   busy = $state(false);
   applyingGroup = $state(false);
   manualTarget = $state<HelperTarget | null>(null);
@@ -74,9 +181,99 @@ class RisuHelperStore {
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
+    const loaded = loadSavedSessions();
+    this.sessions = loaded.sessions;
+    this.activeSessionId = loaded.activeId;
     this.adapter.onChatInputFill = (text: string) => {
       risuHelperBridge.pendingChatInput = { nonce: Date.now() + Math.random(), text };
     };
+  }
+
+  get activeSession(): HelperChatSession {
+    const found = this.sessions.find((s) => s.id === this.activeSessionId);
+    if (found) return found;
+    if (this.sessions.length > 0) {
+      this.activeSessionId = this.sessions[0].id;
+      return this.sessions[0];
+    }
+    const fresh = createEmptySession();
+    this.sessions = [fresh];
+    this.activeSessionId = fresh.id;
+    return fresh;
+  }
+
+  get messages(): HelperMessage[] {
+    return this.activeSession.messages;
+  }
+
+  set messages(next: HelperMessage[]) {
+    const cur = this.activeSession;
+    cur.messages = next;
+    cur.updatedAt = Date.now();
+  }
+
+  persistSessions(): void {
+    saveSessionsToStorage(this.sessions, this.activeSessionId);
+  }
+
+  createNewSession(): void {
+    if (this.busy) this.stopGeneration();
+    // If current session is already empty, just stay on it and close list
+    const cur = this.activeSession;
+    if (cur.messages.length === 0) {
+      this.chatListOpen = false;
+      this.showToast("이미 새 채팅 화면입니다.");
+      return;
+    }
+    const fresh = createEmptySession();
+    this.sessions = [fresh, ...this.sessions].slice(0, MAX_SAVED_SESSIONS);
+    this.activeSessionId = fresh.id;
+    this.chatListOpen = false;
+    this.persistSessions();
+    this.showToast("새 채팅을 시작했습니다.");
+  }
+
+  selectSession(id: string): void {
+    if (id === this.activeSessionId) {
+      this.chatListOpen = false;
+      return;
+    }
+    if (!this.sessions.some((s) => s.id === id)) return;
+    if (this.busy) this.stopGeneration();
+    this.activeSessionId = id;
+    this.chatListOpen = false;
+    this.persistSessions();
+  }
+
+  renameSession(id: string, rawTitle: string): void {
+    const session = this.sessions.find((s) => s.id === id);
+    if (!session) return;
+    const title = String(rawTitle ?? "").trim();
+    if (!title) return;
+    session.title = title.slice(0, 60);
+    session.updatedAt = Date.now();
+    this.persistSessions();
+  }
+
+  deleteSession(id: string): void {
+    const idx = this.sessions.findIndex((s) => s.id === id);
+    if (idx === -1) return;
+    if (id === this.activeSessionId && this.busy) {
+      this.stopGeneration();
+    }
+    const next = this.sessions.filter((s) => s.id !== id);
+    if (next.length === 0) {
+      const fresh = createEmptySession();
+      this.sessions = [fresh];
+      this.activeSessionId = fresh.id;
+    } else {
+      this.sessions = next;
+      if (this.activeSessionId === id) {
+        this.activeSessionId = next[0].id;
+      }
+    }
+    this.persistSessions();
+    this.showToast("채팅을 삭제했습니다.");
   }
 
   toggleOpen(): void {
@@ -120,8 +317,12 @@ class RisuHelperStore {
 
   clearConversation(): void {
     if (this.busy) this.stopGeneration();
-    this.messages = [];
-    this.showToast("대화를 초기화했습니다.");
+    const cur = this.activeSession;
+    cur.messages = [];
+    cur.title = DEFAULT_CHAT_TITLE;
+    cur.updatedAt = Date.now();
+    this.persistSessions();
+    this.showToast("현재 채팅을 비웠습니다.");
   }
 
   attachLatestFetchLog(): void {
@@ -146,6 +347,11 @@ class RisuHelperStore {
     if (!text || this.busy) return;
 
     await this.refreshContext();
+    const session = this.activeSession;
+    if (session.messages.length === 0 && session.title === DEFAULT_CHAT_TITLE) {
+      session.title = makeTitleFromMessage(text);
+    }
+
     const userMsg: HelperMessage = {
       id: uuidv4(),
       role: "user",
@@ -162,17 +368,20 @@ class RisuHelperStore {
       parseErrors: [],
     };
 
-    const historySnapshot = [...this.messages];
-    this.messages = [...this.messages, userMsg, assistantMsg];
+    const historySnapshot = [...session.messages];
+    session.messages = [...session.messages, userMsg, assistantMsg];
+    session.updatedAt = Date.now();
+    // Move active session to top of the list
+    this.sessions = [session, ...this.sessions.filter((s) => s.id !== session.id)];
     this.busy = true;
 
     const ac = new AbortController();
     this.abortController = ac;
 
     const updateAssistant = (patch: Partial<HelperMessage>) => {
-      const idx = this.messages.findIndex((m) => m.id === assistantId);
+      const idx = session.messages.findIndex((m) => m.id === assistantId);
       if (idx !== -1) {
-        this.messages[idx] = { ...this.messages[idx], ...patch };
+        session.messages[idx] = { ...session.messages[idx], ...patch };
       }
     };
 
@@ -181,7 +390,6 @@ class RisuHelperStore {
         referenceChatIndex: this.referenceChatIndex,
         attachedFetchLog: this.attachedFetchLog,
       });
-      // One-shot fetch log attachment clears after sending
       if (this.attachedFetchLog) {
         this.attachedFetchLog = null;
       }
@@ -220,6 +428,8 @@ class RisuHelperStore {
     } finally {
       this.busy = false;
       this.abortController = null;
+      session.updatedAt = Date.now();
+      this.persistSessions();
       this.undoCount = this.adapter.undoStack.length;
     }
   }
@@ -243,6 +453,7 @@ class RisuHelperStore {
       item.statusMessage = res.error || "적용 실패";
       this.showToast(`적용 실패: ${item.statusMessage}`);
     }
+    this.persistSessions();
     this.undoCount = this.adapter.undoStack.length;
   }
 
@@ -261,6 +472,7 @@ class RisuHelperStore {
     } else {
       this.showToast(res.error || "되돌리기 실패");
     }
+    this.persistSessions();
     this.undoCount = this.adapter.undoStack.length;
   }
 
@@ -297,6 +509,7 @@ class RisuHelperStore {
       }
     } finally {
       this.applyingGroup = false;
+      this.persistSessions();
       this.undoCount = this.adapter.undoStack.length;
     }
   }
@@ -318,6 +531,7 @@ class RisuHelperStore {
     } else {
       this.showToast(res.error || "묶음 되돌리기 실패");
     }
+    this.persistSessions();
     this.undoCount = this.adapter.undoStack.length;
   }
 
@@ -342,6 +556,10 @@ class RisuHelperStore {
     if (!res.ok) {
       this.showToast(res.error || "건강검진 실행 실패");
       return;
+    }
+    const session = this.activeSession;
+    if (session.messages.length === 0 && session.title === DEFAULT_CHAT_TITLE) {
+      session.title = "워크스페이스 건강검진";
     }
     if (res.healthy) {
       this.messages = [
@@ -372,6 +590,7 @@ class RisuHelperStore {
       ];
       this.showToast(`건강검진 완료: 오류 ${res.errorCount} · 경고 ${res.warnCount}`);
     }
+    this.persistSessions();
   }
 
   async recoverOrphanedLorebooks(): Promise<void> {

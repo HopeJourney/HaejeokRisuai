@@ -15,6 +15,8 @@
         Minimize2Icon,
         FileSearchIcon,
         CheckCheckIcon,
+        MessageSquareIcon,
+        PlusIcon,
     } from "@lucide/svelte";
     import { DynamicGUI, MobileGUI, selectedCharID, settingsOpen, CharConfigSubMenu } from "src/ts/stores.svelte";
     import { characterStore, moduleStore } from "src/ts/stores/domain";
@@ -24,6 +26,7 @@
     import RisuHelperProposalCard from "./RisuHelperProposalCard.svelte";
     import RisuHelperSettings from "./RisuHelperSettings.svelte";
     import RisuHelperMarkdown from "./RisuHelperMarkdown.svelte";
+    import RisuHelperChatList from "./RisuHelperChatList.svelte";
 
     let inputVal = $state("");
     let chatScrollEl = $state<HTMLDivElement | null>(null);
@@ -171,14 +174,34 @@
                     <SparklesIcon size={14} class="text-textcolor" />
                 </div>
                 <div class="min-w-0">
-                    <div class="text-xs font-bold text-textcolor truncate">RisuHelper</div>
+                    <div class="text-xs font-bold text-textcolor truncate">{risuHelperStore.activeSession.title || "RisuHelper"}</div>
                     <div class="text-[10px] text-textcolor2 truncate">
-                        {risuHelperStore.settings.modelMode === "submodel" ? "보조 모델" : "메인 모델"}
+                        RisuHelper · {risuHelperStore.settings.modelMode === "submodel" ? "보조 모델" : "메인 모델"}
                     </div>
                 </div>
             </div>
 
             <div class="flex items-center gap-1 shrink-0">
+                <button
+                    type="button"
+                    class="inline-flex items-center gap-1 px-1.5 py-1 rounded-md hover:bg-selected text-textcolor2 hover:text-textcolor transition-colors cursor-pointer {risuHelperStore.chatListOpen ? 'bg-selected text-textcolor' : ''}"
+                    title={`채팅 목록 (${risuHelperStore.sessions.length})`}
+                    onclick={() => {
+                        risuHelperStore.chatListOpen = !risuHelperStore.chatListOpen;
+                        if (risuHelperStore.chatListOpen) risuHelperStore.settingsOpen = false;
+                    }}
+                >
+                    <MessageSquareIcon size={13} />
+                    <span class="text-[10px] font-semibold">{risuHelperStore.sessions.length}</span>
+                </button>
+                <button
+                    type="button"
+                    class="p-1.5 rounded-md hover:bg-selected text-textcolor2 hover:text-textcolor transition-colors cursor-pointer"
+                    title="새 채팅"
+                    onclick={() => risuHelperStore.createNewSession()}
+                >
+                    <PlusIcon size={14} />
+                </button>
                 <button
                     type="button"
                     class="p-1.5 rounded-md hover:bg-selected text-textcolor2 hover:text-textcolor transition-colors cursor-pointer"
@@ -222,7 +245,10 @@
                     type="button"
                     class="p-1.5 rounded-md hover:bg-selected text-textcolor2 hover:text-textcolor transition-colors cursor-pointer {risuHelperStore.settingsOpen ? 'bg-selected text-textcolor' : ''}"
                     title="설정"
-                    onclick={() => { risuHelperStore.settingsOpen = !risuHelperStore.settingsOpen; }}
+                    onclick={() => {
+                        risuHelperStore.settingsOpen = !risuHelperStore.settingsOpen;
+                        if (risuHelperStore.settingsOpen) risuHelperStore.chatListOpen = false;
+                    }}
                 >
                     <SettingsIcon size={14} />
                 </button>
@@ -244,6 +270,11 @@
                 </button>
             </div>
         </header>
+
+        <!-- Chat List Drawer -->
+        {#if risuHelperStore.chatListOpen}
+            <RisuHelperChatList />
+        {/if}
 
         <!-- Settings Drawer -->
         {#if risuHelperStore.settingsOpen}
