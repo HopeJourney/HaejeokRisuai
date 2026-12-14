@@ -17,6 +17,10 @@
         CheckCheckIcon,
         MessageSquareIcon,
         PlusIcon,
+        WrenchIcon,
+        LoaderCircleIcon,
+        CheckCircle2Icon,
+        XCircleIcon,
     } from "@lucide/svelte";
     import { DynamicGUI, MobileGUI, selectedCharID, settingsOpen, CharConfigSubMenu } from "src/ts/stores.svelte";
     import { characterStore, moduleStore } from "src/ts/stores/domain";
@@ -449,7 +453,17 @@
                                             {/if}
                                         {/if}
                                     </div>
-                                    {#if !msg.streaming && !msg.error && msg.content}
+                                    {#if !msg.streaming && msg.error}
+                                        <button
+                                            type="button"
+                                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-selected hover:bg-textcolor/20 text-textcolor text-[10px] font-semibold cursor-pointer disabled:opacity-40"
+                                            disabled={risuHelperStore.busy}
+                                            onclick={() => void risuHelperStore.retryMessage(msg.id)}
+                                        >
+                                            <RefreshCwIcon size={11} />
+                                            <span>재시도</span>
+                                        </button>
+                                    {:else if !msg.streaming && !msg.error && msg.content}
                                         <div class="flex items-center gap-1 shrink-0">
                                             <button
                                                 type="button"
@@ -470,33 +484,93 @@
                                     {/if}
                                 </div>
 
+                                {#if msg.streaming && msg.activeToolRuns?.length}
+                                    <div class="px-2.5 pt-2 space-y-1">
+                                        {#each msg.activeToolRuns as run}
+                                            <div class="flex items-center gap-2 rounded-md border border-darkborderc bg-bgcolor/70 px-2 py-1.5 text-[11px]">
+                                                {#if run.status === "running"}
+                                                    <LoaderCircleIcon size={13} class="text-textcolor animate-spin shrink-0" />
+                                                {:else if run.ok}
+                                                    <CheckCircle2Icon size={13} class="text-emerald-400 shrink-0" />
+                                                {:else}
+                                                    <XCircleIcon size={13} class="text-draculared shrink-0" />
+                                                {/if}
+                                                <WrenchIcon size={11} class="text-textcolor2 shrink-0" />
+                                                <span class="font-medium text-textcolor truncate">{run.label}</span>
+                                                {#if run.detail}
+                                                    <span class="px-1.5 py-0.5 rounded bg-selected/70 text-[10px] text-textcolor2 truncate max-w-[140px]">
+                                                        {run.detail}
+                                                    </span>
+                                                {/if}
+                                                <span class="ml-auto text-[10px] shrink-0 {run.status === 'running' ? 'text-textcolor2' : run.ok ? 'text-emerald-400' : 'text-draculared'}">
+                                                    {run.status === "running" ? "조회 중..." : run.ok ? "완료" : "실패"}
+                                                </span>
+                                            </div>
+                                        {/each}
+                                    </div>
+                                {/if}
+
                                 <div class="p-2.5 text-xs leading-relaxed text-textcolor">
                                     {#if msg.error}
-                                        <div class="text-draculared whitespace-pre-wrap break-words">{msg.error}</div>
+                                        <div class="space-y-2">
+                                            <div class="text-draculared whitespace-pre-wrap break-words">{msg.error}</div>
+                                            <button
+                                                type="button"
+                                                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-selected hover:bg-textcolor/20 border border-borderc text-[11px] font-semibold text-textcolor cursor-pointer disabled:opacity-40"
+                                                disabled={risuHelperStore.busy}
+                                                onclick={() => void risuHelperStore.retryMessage(msg.id)}
+                                            >
+                                                <RefreshCwIcon size={12} />
+                                                <span>다시 시도</span>
+                                            </button>
+                                        </div>
                                     {:else if msg.rawView}
                                         <pre class="font-mono text-[11px] whitespace-pre-wrap break-words text-textcolor/90">{msg.rawText || msg.content}</pre>
-                                    {:else}
+                                    {:else if msg.content}
                                         <RisuHelperMarkdown content={msg.content} onCopy={copyText} />
+                                    {:else if msg.streaming}
+                                        <div class="flex items-center gap-1.5 text-[11px] text-textcolor2">
+                                            <LoaderCircleIcon size={13} class="animate-spin shrink-0" />
+                                            <span>{msg.progressLabel || "응답을 준비하고 있습니다..."}</span>
+                                        </div>
                                     {/if}
                                 </div>
 
                                 {#if !msg.streaming && msg.loopMeta && (msg.loopMeta.toolRuns.length > 0 || msg.loopMeta.repairedCount > 0)}
                                     <details class="border-t border-darkborderc bg-bgcolor/40 px-2.5 py-1.5 text-[11px] text-textcolor2">
-                                        <summary class="cursor-pointer select-none hover:text-textcolor">
-                                            자동 단계 내역 (읽기 도구 {msg.loopMeta.toolRuns.length}건 · 자동 수정 {msg.loopMeta.repairedCount}회)
+                                        <summary class="cursor-pointer select-none hover:text-textcolor flex items-center gap-1.5">
+                                            <WrenchIcon size={12} class="shrink-0" />
+                                            <span>도구 호출 {msg.loopMeta.toolRuns.length}건{msg.loopMeta.repairedCount > 0 ? ` · 자동 수정 ${msg.loopMeta.repairedCount}회` : ""}</span>
                                         </summary>
-                                        <ul class="mt-1 space-y-0.5 font-mono text-[10px]">
+                                        <div class="mt-1.5 space-y-1">
                                             {#each msg.loopMeta.toolRuns as run}
-                                                <li class={run.ok ? "text-emerald-400" : "text-draculared"}>
-                                                    {run.ok ? "✓" : "✗"} [호출 {run.call}] {run.label}{run.error ? ` — ${run.error}` : ""}
-                                                </li>
+                                                <div class="flex items-center gap-1.5 rounded border border-darkborderc/70 bg-darkbg/60 px-2 py-1 text-[11px]">
+                                                    {#if run.ok}
+                                                        <CheckCircle2Icon size={12} class="text-emerald-400 shrink-0" />
+                                                    {:else}
+                                                        <XCircleIcon size={12} class="text-draculared shrink-0" />
+                                                    {/if}
+                                                    <span class="font-medium text-textcolor truncate">{run.label}</span>
+                                                    {#if run.detail}
+                                                        <span class="px-1.5 py-0.5 rounded bg-selected/60 text-[10px] text-textcolor2 truncate max-w-[140px]">
+                                                            {run.detail}
+                                                        </span>
+                                                    {/if}
+                                                    {#if run.error}
+                                                        <span class="text-draculared text-[10px] truncate ml-auto">{run.error}</span>
+                                                    {:else}
+                                                        <span class="text-[10px] text-textcolor2/70 ml-auto shrink-0">#{run.call}</span>
+                                                    {/if}
+                                                </div>
                                             {/each}
                                             {#each msg.loopMeta.repairHistory as rep}
                                                 {#each rep.reasons as reason}
-                                                    <li class="text-amber-300">↻ [호출 {rep.call}] {reason}</li>
+                                                    <div class="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-300">
+                                                        ↻ [호출 #{rep.call} 자동 수정] {reason}
+                                                    </div>
                                                 {/each}
                                             {/each}
-                                        </ul>
+                                        </div>
                                     </details>
                                 {/if}
                             </div>

@@ -32,26 +32,81 @@ export function formatReadToolCatalog(options: { allowFetchLog?: boolean } = {})
   return list.join(", ");
 }
 
-export function describeToolCall(call: HelperToolCall): string {
+export function formatToolCallSummary(call: HelperToolCall): { label: string; detail: string } {
   const a = call.args || {};
   switch (call.tool) {
     case "load_skill":
-      return `스킬 로드 (${Array.isArray(a.skillIds) ? a.skillIds.join(", ") : ""})`;
-    case "read_item":
-      return `항목 읽기 (${String(a.kind || "unknown")})`;
+      return {
+        label: "스킬 지식 로드",
+        detail: Array.isArray(a.skillIds) ? a.skillIds.join(", ") : "",
+      };
+    case "read_item": {
+      const kindMap: Record<string, string> = {
+        char_field: "캐릭터 필드",
+        lorebook: "로어북",
+        regex: "정규식",
+        lua: "Lua 스크립트",
+        persona: "페르소나",
+        module: "모듈",
+        chat_messages: "채팅 메시지",
+        config: "설정",
+      };
+      const k = String(a.kind || "");
+      const parts: string[] = [];
+      if (a.scope) parts.push(String(a.scope));
+      if (a.field) parts.push(String(a.field));
+      if (a.loreIndex !== undefined) parts.push(`#${Number(a.loreIndex) + 1}`);
+      if (a.regexIndex !== undefined) parts.push(`#${Number(a.regexIndex) + 1}`);
+      if (a.moduleIndex !== undefined) parts.push(`모듈 #${Number(a.moduleIndex) + 1}`);
+      if (a.personaIndex !== undefined) parts.push(`#${Number(a.personaIndex) + 1}`);
+      return {
+        label: `${kindMap[k] || k || "항목"} 읽기`,
+        detail: parts.join(" · "),
+      };
+    }
     case "search_items":
-      return `검색 "${String(a.query || "")}"`;
-    case "list_items":
-      return `목록 조회 (${String(a.kind || "")})`;
+      return {
+        label: "항목 검색",
+        detail: `"${String(a.query || "")}"`,
+      };
+    case "list_items": {
+      const kindMap: Record<string, string> = {
+        lorebook: "로어북",
+        regex: "정규식",
+        personas: "페르소나",
+        modules: "모듈",
+        chats: "채팅",
+        characters: "캐릭터",
+      };
+      const k = String(a.kind || "");
+      return {
+        label: `${kindMap[k] || k} 목록 조회`,
+        detail: "",
+      };
+    }
     case "test_regex":
-      return "정규식 테스트";
+      return {
+        label: "정규식 테스트",
+        detail: String(a.pattern || "").slice(0, 40),
+      };
     case "audit_workspace":
-      return "워크스페이스 건강검진";
+      return {
+        label: "워크스페이스 건강검진",
+        detail: "로어북 · 정규식 점검",
+      };
     case "read_fetch_logs":
-      return "최근 요청 로그 조회";
+      return {
+        label: "최근 요청 로그 조회",
+        detail: "진단용",
+      };
     default:
-      return call.tool;
+      return { label: call.tool, detail: "" };
   }
+}
+
+export function describeToolCall(call: HelperToolCall): string {
+  const { label, detail } = formatToolCallSummary(call);
+  return detail ? `${label} (${detail})` : label;
 }
 
 export async function executeReadTool(
