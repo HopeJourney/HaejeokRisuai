@@ -379,6 +379,17 @@ class RisuHelperStore {
     await this.executeAssistantTurn(session, assistantId, historySnapshot, text);
   }
 
+  deleteMessage(msgId: string): void {
+    if (this.busy) return;
+    const session = this.activeSession;
+    const next = session.messages.filter((m) => m.id !== msgId);
+    if (next.length === session.messages.length) return;
+    session.messages = next;
+    session.updatedAt = Date.now();
+    this.persistSessions();
+    this.showToast("메시지를 삭제했습니다.");
+  }
+
   async retryMessage(msgId: string): Promise<void> {
     if (this.busy) return;
     const session = this.activeSession;
