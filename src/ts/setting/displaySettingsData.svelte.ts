@@ -12,6 +12,7 @@ import { updateColorScheme, updateTextThemeAndCSS } from "../gui/colorscheme";
 import { applyUITheme } from "../gui/uiTheme";
 import { isCapacitorAndroid, isTauriMacOS } from "../platform";
 import { CustomGUISettingMenuStore, syncMobileGUI } from "../stores.svelte";
+import { risuHelperBridge } from "../risuHelper/state.svelte";
 
 export const displayThemeSettingsItems: SettingItem[] = [
   {
@@ -832,6 +833,16 @@ export const displayOtherSettingsItems: SettingItem[] = [
     type: "custom",
     componentId: "NotificationToggle",
     keywords: ["notification"],
+  },
+  {
+    id: "display.enableRisuHelper",
+    type: "check",
+    labelKey: "enableRisuHelper",
+    bindKey: "enableRisuHelper",
+    onChange: (val) => {
+      if (!val) risuHelperBridge.open = false;
+    },
+    keywords: ["risuhelper", "helper", "assistant", "dock", "리스헬퍼", "어시스턴트", "도킹"],
   },
   {
     id: "display.resizeTextarea",

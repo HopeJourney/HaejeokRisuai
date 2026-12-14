@@ -526,7 +526,7 @@
     {#if assetManagerModalStore.open}
         <LazyComponent loader={assetManagerLoader} />
     {/if}
-    {#if $loadedStore && didFirstSetup && !detachedChatWindow && !aprilFools}
+    {#if $loadedStore && didFirstSetup && !detachedChatWindow && !aprilFools && (settingsStore.state.enableRisuHelper ?? true)}
         <RisuHelperDockButton />
         {#if risuHelperBridge.open}
             <LazyComponent loader={risuHelperPanelLoader} />

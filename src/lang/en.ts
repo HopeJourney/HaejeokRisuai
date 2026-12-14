@@ -3053,6 +3053,7 @@ export const languageEnglish = {
   skipSavingAssetsOnWebSync: "Skip Saving Assets on Web Sync",
   applyAdditionalParamsToAll: "Apply Additional Parameters to All Models",
   resizeTextarea: "Allow Textarea Resizing",
+  enableRisuHelper: "Enable RisuHelper (Right Docked Assistant)",
   cacheRecoveryPrompt:
     "No database found on the server, but cached data is available. Select a source to restore, or start fresh.",
   startFresh: "Start Fresh (Empty Database)",
