@@ -3,19 +3,25 @@
 
 export function clear_regex_cache(): void;
 
+export function register_script_set(set_key: string, scripts_json: string): number;
+
 export function run_regex_batch(input: string, scripts_json: string): string;
+
+export function run_registered_batch(set_id: number, start_pos: number, input: string): string;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly clear_regex_cache: () => void;
+    readonly register_script_set: (a: number, b: number, c: number, d: number) => number;
     readonly run_regex_batch: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly run_registered_batch: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
-    readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_export3: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
     readonly __wbindgen_start: () => void;
 }
 

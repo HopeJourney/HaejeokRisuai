@@ -2,14 +2,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use fancy_regex::RegexBuilder as FancyRegexBuilder;
 use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 const MAX_COMPILED_CACHE_ENTRIES: usize = 256;
+const MAX_SCRIPT_SET_CACHE_ENTRIES: usize = 32;
 const MAX_REGEX_SIZE_LIMIT: usize = 4 * 1024 * 1024;
-const FANCY_BACKTRACK_LIMIT: usize = 100_000;
 
 #[derive(Deserialize)]
 struct ScriptItem {
@@ -27,6 +26,8 @@ struct BatchResult {
     data: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_pos: Option<usize>,
     matched_count: usize,
     fast_hits: usize,
     fancy_hits: usize,
@@ -34,9 +35,111 @@ struct BatchResult {
     error: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScriptKind {
+    Replace,
+    MoveTop,
+    MoveBottom,
+}
+
+struct PreparedRustItem {
+    compiled: Result<Rc<CompiledRegex>, String>,
+    replacement: String,
+    global: bool,
+    kind: ScriptKind,
+    index: usize,
+}
+
+struct ScriptSetEntry {
+    key: String,
+    last_used: u64,
+    items: Vec<PreparedRustItem>,
+}
+
+struct ScriptSetCache {
+    by_id: HashMap<u32, ScriptSetEntry>,
+    by_key: HashMap<String, u32>,
+    next_id: u32,
+    tick: u64,
+}
+
+impl ScriptSetCache {
+    fn new() -> Self {
+        Self {
+            by_id: HashMap::new(),
+            by_key: HashMap::new(),
+            next_id: 1,
+            tick: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.by_id.clear();
+        self.by_key.clear();
+        self.tick = 0;
+    }
+
+    fn register(&mut self, set_key: &str, scripts: Vec<ScriptItem>) -> u32 {
+        self.tick = self.tick.wrapping_add(1);
+        if let Some(&existing_id) = self.by_key.get(set_key) {
+            if let Some(entry) = self.by_id.get_mut(&existing_id) {
+                entry.last_used = self.tick;
+                return existing_id;
+            }
+        }
+
+        let items: Vec<PreparedRustItem> = scripts
+            .into_iter()
+            .map(|item| {
+                let compiled = REGEX_CACHE.with(|cache| {
+                    cache
+                        .borrow_mut()
+                        .get_or_compile(&item.pattern, &item.flags)
+                });
+                let kind = match item.kind.as_str() {
+                    "move_top" => ScriptKind::MoveTop,
+                    "move_bottom" => ScriptKind::MoveBottom,
+                    _ => ScriptKind::Replace,
+                };
+                PreparedRustItem {
+                    compiled,
+                    replacement: item.replacement,
+                    global: item.flags.contains('g'),
+                    kind,
+                    index: item.index,
+                }
+            })
+            .collect();
+
+        if self.by_id.len() >= MAX_SCRIPT_SET_CACHE_ENTRIES {
+            if let Some((&oldest_id, oldest_key)) = self
+                .by_id
+                .iter()
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(id, e)| (id, e.key.clone()))
+            {
+                self.by_id.remove(&oldest_id);
+                self.by_key.remove(&oldest_key);
+            }
+        }
+
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.by_key.insert(set_key.to_string(), id);
+        self.by_id.insert(
+            id,
+            ScriptSetEntry {
+                key: set_key.to_string(),
+                last_used: self.tick,
+                items,
+            },
+        );
+        id
+    }
+}
+
 enum CompiledRegex {
     Fast(regex::Regex),
-    Fancy(fancy_regex::Regex),
 }
 
 struct RegexCache {
@@ -97,6 +200,7 @@ impl RegexCache {
 
 thread_local! {
     static REGEX_CACHE: RefCell<RegexCache> = RefCell::new(RegexCache::new());
+    static SCRIPT_SET_CACHE: RefCell<ScriptSetCache> = RefCell::new(ScriptSetCache::new());
 }
 
 fn compile_hybrid(
@@ -105,7 +209,10 @@ fn compile_hybrid(
     multi_line: bool,
     dot_all: bool,
 ) -> Result<CompiledRegex, String> {
-    // Fast path: linear-time Rust regex crate (O(n), immune to ReDoS)
+    // Fast path: linear-time Rust regex crate (O(n), immune to ReDoS).
+    // Patterns requiring backtracking (lookaround, backreferences) are delegated
+    // back to V8's native JIT RegExp engine via graceful fallback, which is
+    // significantly faster than running a backtracking interpreter inside WASM.
     let mut fast_builder = RegexBuilder::new(pattern);
     fast_builder
         .case_insensitive(case_insensitive)
@@ -113,40 +220,10 @@ fn compile_hybrid(
         .dot_matches_new_line(dot_all)
         .size_limit(MAX_REGEX_SIZE_LIMIT);
 
-    if let Ok(re) = fast_builder.build() {
-        return Ok(CompiledRegex::Fast(re));
-    }
-
-    // Compat path: fancy-regex for lookaround (?=...), (?<=...), backreferences \1
-    let mut prefix = String::new();
-    if case_insensitive || multi_line || dot_all {
-        prefix.push_str("(?");
-        if case_insensitive {
-            prefix.push('i');
-        }
-        if multi_line {
-            prefix.push('m');
-        }
-        if dot_all {
-            prefix.push('s');
-        }
-        prefix.push(')');
-    }
-    let full_pattern = if prefix.is_empty() {
-        pattern.to_string()
-    } else {
-        format!("{prefix}{pattern}")
-    };
-
-    let mut fancy_builder = FancyRegexBuilder::new(&full_pattern);
-    fancy_builder
-        .backtrack_limit(FANCY_BACKTRACK_LIMIT)
-        .delegate_size_limit(MAX_REGEX_SIZE_LIMIT);
-
-    fancy_builder
+    fast_builder
         .build()
-        .map(CompiledRegex::Fancy)
-        .map_err(|e| format!("regex compile error: {e}"))
+        .map(CompiledRegex::Fast)
+        .map_err(|e| format!("fast regex unsupported: {e}"))
 }
 
 fn needs_cbs_evaluation(text: &str) -> bool {
@@ -276,18 +353,21 @@ fn replace_fast(
     input: &str,
     replacement: &str,
     global: bool,
-) -> (String, bool) {
+) -> Option<String> {
+    // Fast DFA check avoids capture setup and heap allocation when there is no match.
+    if !re.is_match(input) {
+        return None;
+    }
+
     let group_count = re.captures_len().saturating_sub(1);
     let has_named = re.capture_names().skip(1).any(|n| n.is_some());
     let mut out = String::with_capacity(input.len());
     let mut last_end = 0;
-    let mut matched = false;
 
     for caps in re.captures_iter(input) {
         let Some(m) = caps.get(0) else {
             continue;
         };
-        matched = true;
         out.push_str(&input[last_end..m.start()]);
         expand_js_replacement(
             replacement,
@@ -312,62 +392,8 @@ fn replace_fast(
         }
     }
 
-    if !matched {
-        return (input.to_string(), false);
-    }
-
     out.push_str(&input[last_end..]);
-    (out, true)
-}
-
-fn replace_fancy(
-    re: &fancy_regex::Regex,
-    input: &str,
-    replacement: &str,
-    global: bool,
-) -> Result<(String, bool), String> {
-    let group_count = re.captures_len().saturating_sub(1);
-    let has_named = re.capture_names().skip(1).any(|n| n.is_some());
-    let mut out = String::with_capacity(input.len());
-    let mut last_end = 0;
-    let mut matched = false;
-
-    for caps_res in re.captures_iter(input) {
-        let caps = caps_res.map_err(|e| format!("fancy-regex runtime error: {e}"))?;
-        let Some(m) = caps.get(0) else {
-            continue;
-        };
-        matched = true;
-        out.push_str(&input[last_end..m.start()]);
-        expand_js_replacement(
-            replacement,
-            input,
-            m.start(),
-            m.end(),
-            group_count,
-            &|idx| caps.get(idx).map(|g| g.as_str()),
-            &|name| {
-                if re.capture_names().any(|n| n == Some(name)) {
-                    Some(caps.name(name).map(|g| g.as_str()))
-                } else {
-                    None
-                }
-            },
-            has_named,
-            &mut out,
-        );
-        last_end = m.end();
-        if !global {
-            break;
-        }
-    }
-
-    if !matched {
-        return Ok((input.to_string(), false));
-    }
-
-    out.push_str(&input[last_end..]);
-    Ok((out, true))
+    Some(out)
 }
 
 /// Applies `@@move_top` or `@@move_bottom` identically to `scripts.ts`.
@@ -377,7 +403,12 @@ fn apply_move_action(
     replacement: &str,
     global: bool,
     move_top: bool,
-) -> Result<(String, bool), String> {
+) -> Result<Option<String>, String> {
+    let CompiledRegex::Fast(re) = compiled;
+    if !re.is_match(input) {
+        return Ok(None);
+    }
+
     let cleaned_template = replacement
         .replace("@@move_top ", "")
         .replace("@@move_bottom ", "");
@@ -387,78 +418,40 @@ fn apply_move_action(
     let mut last_end = 0;
     let mut matched = false;
 
-    match compiled {
-        CompiledRegex::Fast(re) => {
-            let group_count = re.captures_len().saturating_sub(1);
-            let has_named = re.capture_names().skip(1).any(|n| n.is_some());
-            for caps in re.captures_iter(input) {
-                let Some(m) = caps.get(0) else {
-                    continue;
-                };
-                matched = true;
-                stripped.push_str(&input[last_end..m.start()]);
-                last_end = m.end();
+    let group_count = re.captures_len().saturating_sub(1);
+    let has_named = re.capture_names().skip(1).any(|n| n.is_some());
+    for caps in re.captures_iter(input) {
+        let Some(m) = caps.get(0) else {
+            continue;
+        };
+        matched = true;
+        stripped.push_str(&input[last_end..m.start()]);
+        last_end = m.end();
 
-                let mut chunk = String::new();
-                expand_move_template(
-                    &cleaned_template,
-                    m.as_str(),
-                    group_count,
-                    &|idx| caps.get(idx).map(|g| g.as_str()),
-                    &|name| {
-                        if has_named {
-                            caps.name(name).map(|g| g.as_str())
-                        } else {
-                            None
-                        }
-                    },
-                    &mut chunk,
-                );
-                moved_chunks.push(chunk);
-
-                if !global {
-                    break;
+        let mut chunk = String::new();
+        expand_move_template(
+            &cleaned_template,
+            m.as_str(),
+            group_count,
+            &|idx| caps.get(idx).map(|g| g.as_str()),
+            &|name| {
+                if has_named {
+                    caps.name(name).map(|g| g.as_str())
+                } else {
+                    None
                 }
-            }
-        }
-        CompiledRegex::Fancy(re) => {
-            let group_count = re.captures_len().saturating_sub(1);
-            let has_named = re.capture_names().skip(1).any(|n| n.is_some());
-            for caps_res in re.captures_iter(input) {
-                let caps = caps_res.map_err(|e| format!("fancy-regex runtime error: {e}"))?;
-                let Some(m) = caps.get(0) else {
-                    continue;
-                };
-                matched = true;
-                stripped.push_str(&input[last_end..m.start()]);
-                last_end = m.end();
+            },
+            &mut chunk,
+        );
+        moved_chunks.push(chunk);
 
-                let mut chunk = String::new();
-                expand_move_template(
-                    &cleaned_template,
-                    m.as_str(),
-                    group_count,
-                    &|idx| caps.get(idx).map(|g| g.as_str()),
-                    &|name| {
-                        if has_named {
-                            caps.name(name).map(|g| g.as_str())
-                        } else {
-                            None
-                        }
-                    },
-                    &mut chunk,
-                );
-                moved_chunks.push(chunk);
-
-                if !global {
-                    break;
-                }
-            }
+        if !global {
+            break;
         }
     }
 
     if !matched {
-        return Ok((input.to_string(), false));
+        return Ok(None);
     }
 
     stripped.push_str(&input[last_end..]);
@@ -470,7 +463,7 @@ fn apply_move_action(
             result = format!("{result}\n{chunk}");
         }
     }
-    Ok((result, true))
+    Ok(Some(result))
 }
 
 /// Expands `@@move_top` / `@@move_bottom` placeholders matching `scripts.ts`:
@@ -540,36 +533,18 @@ fn expand_move_template<'a>(
     }
 }
 
-fn run_regex_batch_impl(input: &str, scripts_json: &str) -> BatchResult {
-    let scripts: Vec<ScriptItem> = match serde_json::from_str(scripts_json) {
-        Ok(v) => v,
-        Err(e) => {
-            return BatchResult {
-                ok: false,
-                status: "error",
-                data: input.to_string(),
-                next_index: None,
-                matched_count: 0,
-                fast_hits: 0,
-                fancy_hits: 0,
-                error: Some(format!("scripts parse error: {e}")),
-            };
-        }
-    };
-
+fn execute_prepared_items(
+    items: &[PreparedRustItem],
+    start_pos: usize,
+    input: &str,
+) -> BatchResult {
     let mut data = input.to_string();
     let mut matched_count = 0usize;
     let mut fast_hits = 0usize;
     let mut fancy_hits = 0usize;
 
-    for item in &scripts {
-        let compiled = REGEX_CACHE.with(|cache| {
-            cache
-                .borrow_mut()
-                .get_or_compile(&item.pattern, &item.flags)
-        });
-
-        let compiled = match compiled {
+    for (pos, item) in items.iter().enumerate().skip(start_pos) {
+        let compiled = match &item.compiled {
             Ok(re) => re,
             Err(err) => {
                 return BatchResult {
@@ -577,56 +552,54 @@ fn run_regex_batch_impl(input: &str, scripts_json: &str) -> BatchResult {
                     status: "fallback",
                     data,
                     next_index: Some(item.index),
+                    next_pos: Some(pos + 1),
                     matched_count,
                     fast_hits,
                     fancy_hits,
-                    error: Some(err),
+                    error: Some(err.clone()),
                 };
             }
         };
 
-        let global = item.flags.contains('g');
-        match compiled.as_ref() {
-            CompiledRegex::Fast(_) => fast_hits += 1,
-            CompiledRegex::Fancy(_) => fancy_hits += 1,
-        }
+        let CompiledRegex::Fast(re) = compiled.as_ref();
+        fast_hits += 1;
 
-        let step_result = match item.kind.as_str() {
-            "move_top" => apply_move_action(&compiled, &data, &item.replacement, global, true),
-            "move_bottom" => apply_move_action(&compiled, &data, &item.replacement, global, false),
-            _ => match compiled.as_ref() {
-                CompiledRegex::Fast(re) => Ok(replace_fast(re, &data, &item.replacement, global)),
-                CompiledRegex::Fancy(re) => replace_fancy(re, &data, &item.replacement, global),
-            },
+        let step_result = match item.kind {
+            ScriptKind::MoveTop => {
+                apply_move_action(compiled, &data, &item.replacement, item.global, true)
+            }
+            ScriptKind::MoveBottom => {
+                apply_move_action(compiled, &data, &item.replacement, item.global, false)
+            }
+            ScriptKind::Replace => Ok(replace_fast(re, &data, &item.replacement, item.global)),
         };
 
         match step_result {
-            Ok((next_data, did_match)) => {
-                if did_match {
-                    matched_count += 1;
-                    data = next_data;
-                    // For normal replace actions, if replacement introduced CBS tokens,
-                    // pause so the host can evaluate risuChatParser before continuing.
-                    if item.kind == "replace" && needs_cbs_evaluation(&data) {
-                        return BatchResult {
-                            ok: true,
-                            status: "needs_cbs",
-                            data,
-                            next_index: Some(item.index + 1),
-                            matched_count,
-                            fast_hits,
-                            fancy_hits,
-                            error: None,
-                        };
-                    }
+            Ok(Some(next_data)) => {
+                matched_count += 1;
+                data = next_data;
+                if item.kind == ScriptKind::Replace && needs_cbs_evaluation(&data) {
+                    return BatchResult {
+                        ok: true,
+                        status: "needs_cbs",
+                        data,
+                        next_index: Some(item.index + 1),
+                        next_pos: Some(pos + 1),
+                        matched_count,
+                        fast_hits,
+                        fancy_hits,
+                        error: None,
+                    };
                 }
             }
+            Ok(None) => {}
             Err(err) => {
                 return BatchResult {
                     ok: true,
                     status: "fallback",
                     data,
                     next_index: Some(item.index),
+                    next_pos: Some(pos + 1),
                     matched_count,
                     fast_hits,
                     fancy_hits,
@@ -641,11 +614,93 @@ fn run_regex_batch_impl(input: &str, scripts_json: &str) -> BatchResult {
         status: "done",
         data,
         next_index: None,
+        next_pos: None,
         matched_count,
         fast_hits,
         fancy_hits,
         error: None,
     }
+}
+
+fn run_regex_batch_impl(input: &str, scripts_json: &str) -> BatchResult {
+    let scripts: Vec<ScriptItem> = match serde_json::from_str(scripts_json) {
+        Ok(v) => v,
+        Err(e) => {
+            return BatchResult {
+                ok: false,
+                status: "error",
+                data: input.to_string(),
+                next_index: None,
+                next_pos: None,
+                matched_count: 0,
+                fast_hits: 0,
+                fancy_hits: 0,
+                error: Some(format!("scripts parse error: {e}")),
+            };
+        }
+    };
+
+    let items: Vec<PreparedRustItem> = scripts
+        .into_iter()
+        .map(|item| {
+            let compiled = REGEX_CACHE.with(|cache| {
+                cache
+                    .borrow_mut()
+                    .get_or_compile(&item.pattern, &item.flags)
+            });
+            let kind = match item.kind.as_str() {
+                "move_top" => ScriptKind::MoveTop,
+                "move_bottom" => ScriptKind::MoveBottom,
+                _ => ScriptKind::Replace,
+            };
+            PreparedRustItem {
+                compiled,
+                replacement: item.replacement,
+                global: item.flags.contains('g'),
+                kind,
+                index: item.index,
+            }
+        })
+        .collect();
+
+    execute_prepared_items(&items, 0, input)
+}
+
+#[wasm_bindgen]
+pub fn register_script_set(set_key: &str, scripts_json: &str) -> u32 {
+    let scripts: Vec<ScriptItem> = match serde_json::from_str(scripts_json) {
+        Ok(v) => v,
+        Err(_) => return 0,
+    };
+    SCRIPT_SET_CACHE.with(|cache| cache.borrow_mut().register(set_key, scripts))
+}
+
+#[wasm_bindgen]
+pub fn run_registered_batch(set_id: u32, start_pos: usize, input: &str) -> String {
+    let result = SCRIPT_SET_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.tick = cache.tick.wrapping_add(1);
+        let tick = cache.tick;
+        match cache.by_id.get_mut(&set_id) {
+            Some(entry) => {
+                entry.last_used = tick;
+                execute_prepared_items(&entry.items, start_pos, input)
+            }
+            None => BatchResult {
+                ok: false,
+                status: "cache_miss",
+                data: input.to_string(),
+                next_index: None,
+                next_pos: None,
+                matched_count: 0,
+                fast_hits: 0,
+                fancy_hits: 0,
+                error: Some("script set not registered".to_string()),
+            },
+        }
+    });
+    serde_json::to_string(&result)
+        .unwrap_or_else(|_| "{\"ok\":false,\"status\":\"error\",\"data\":\"\",\"matched_count\":0,\"fast_hits\":0,\"fancy_hits\":0,\"error\":\"serialize error\"}".to_string())
 }
 
 #[wasm_bindgen]
@@ -658,6 +713,7 @@ pub fn run_regex_batch(input: &str, scripts_json: &str) -> String {
 #[wasm_bindgen]
 pub fn clear_regex_cache() {
     REGEX_CACHE.with(|cache| cache.borrow_mut().clear());
+    SCRIPT_SET_CACHE.with(|cache| cache.borrow_mut().clear());
 }
 
 #[cfg(test)]
@@ -686,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn fancy_regex_lookbehind_and_lookahead() {
+    fn lookaround_delegates_to_host_fallback() {
         let scripts = serde_json::json!([
             {
                 "pattern": "(?<=\\[HP: )(\\d+)(?=\\])",
@@ -700,10 +756,8 @@ mod tests {
 
         let res = run_regex_batch_impl("Status [HP: 100]", &scripts);
         assert!(res.ok);
-        assert_eq!(res.status, "done");
-        assert_eq!(res.data, "Status [HP: <b>100</b>]");
-        assert_eq!(res.fast_hits, 0);
-        assert_eq!(res.fancy_hits, 1);
+        assert_eq!(res.status, "fallback");
+        assert_eq!(res.next_index, Some(0));
     }
 
     #[test]
