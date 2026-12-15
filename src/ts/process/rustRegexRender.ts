@@ -2,6 +2,10 @@ import type {
   PreparedRegexScript,
   RustRegexScriptInput,
 } from "./regexPipeline";
+import {
+  clearRustRegexWorkerPoolCache,
+  getRustRegexWorkerPool,
+} from "./rustRegexWorkerPool";
 
 type RunBatchFn = (input: string, scriptsJson: string) => string;
 type RegisterScriptSetFn = (setKey: string, scriptsJson: string) => number;
@@ -97,6 +101,7 @@ export async function initRustRegexFromBytes(
 
 export function clearRustRegexCache(): void {
   registeredSetIds.clear();
+  clearRustRegexWorkerPoolCache();
   if (wasmClearCache) {
     try {
       wasmClearCache();
@@ -173,13 +178,151 @@ function getOrRegisterChunkSetId(
   return id;
 }
 
+export function canUseRustRegexWorkerPool(): boolean {
+  const pool = getRustRegexWorkerPool();
+  return pool !== null && pool.isAvailable;
+}
+
 /**
- * Executes a prepared list of regex scripts using the Rust WASM engine
- * in contiguous pure chunks, reusing pre-compiled script sets across calls
- * (zero JSON serialization on cache hit), pausing for host CBS evaluation only
- * when a replacement actually produces CBS tokens, and gracefully falling back
- * to the JS executor for side effects or unsupported regex syntax.
+ * Executes a prepared list of regex scripts asynchronously using the
+ * multi-threaded Web Worker Pool when available (offloading regex work from
+ * the main thread and parallelizing concurrent messages), falling back to
+ * main-thread WASM or JS automatically when Workers are unavailable or fail.
  */
+export async function runRustRegexPipelineAsync(
+  initialData: string,
+  prepared: readonly PreparedRegexScript[],
+  runCbs: (text: string) => string,
+  runSingleJsScript: (
+    script: PreparedRegexScript,
+    currentData: string,
+  ) => string,
+): Promise<string | null> {
+  const pool = getRustRegexWorkerPool();
+  if (!pool || !pool.isAvailable) {
+    return runRustRegexPipeline(initialData, prepared, runCbs, runSingleJsScript);
+  }
+
+  let data = initialData;
+  let cursor = 0;
+
+  while (cursor < prepared.length) {
+    const current = prepared[cursor];
+    if (!current.canRunInRust) {
+      data = runSingleJsScript(current, data);
+      cursor++;
+      continue;
+    }
+
+    let chunkEnd = cursor + 1;
+    while (chunkEnd < prepared.length) {
+      const item = prepared[chunkEnd];
+      if (!item.canRunInRust || item.hasCbsIn) {
+        break;
+      }
+      chunkEnd++;
+    }
+
+    const firstPattern = current.hasCbsIn
+      ? runCbs(current.rawIn)
+      : current.rawIn;
+    const chunkKey = buildChunkKey(prepared, cursor, chunkEnd, firstPattern);
+    const getScriptsJson = (): string => {
+      const chunk: RustRegexScriptInput[] = [];
+      for (let i = cursor; i < chunkEnd; i++) {
+        const item = prepared[i];
+        chunk.push({
+          pattern: i === cursor ? firstPattern : item.rawIn,
+          replacement: item.outTemplate,
+          flags: item.flags,
+          kind: item.kind as "replace" | "move_top" | "move_bottom",
+          index: i,
+        });
+      }
+      return JSON.stringify(chunk);
+    };
+
+    let pos = 0;
+    const chunkLen = chunkEnd - cursor;
+
+    while (pos < chunkLen) {
+      let parsed: RustRegexBatchResponse;
+      try {
+        parsed = await pool.runChunk(chunkKey, getScriptsJson, pos, data);
+      } catch (err) {
+        console.warn(
+          "[RustRegexRender] Worker pool failed; falling back to main-thread executor:",
+          err,
+        );
+        const remaining = prepared.slice(cursor + pos);
+        const syncRes = runRustRegexPipeline(
+          data,
+          remaining,
+          runCbs,
+          runSingleJsScript,
+        );
+        if (syncRes !== null) {
+          return syncRes;
+        }
+        for (let i = cursor + pos; i < prepared.length; i++) {
+          data = runSingleJsScript(prepared[i], data);
+        }
+        return data;
+      }
+
+      if (!parsed.ok) {
+        console.warn(
+          "[RustRegexRender] Worker engine error; falling back to JS:",
+          parsed.error,
+        );
+        for (let i = cursor + pos; i < prepared.length; i++) {
+          data = runSingleJsScript(prepared[i], data);
+        }
+        return data;
+      }
+
+      if (parsed.status === "done") {
+        data = parsed.data;
+        pos = chunkLen;
+        break;
+      }
+
+      if (parsed.status === "needs_cbs") {
+        data = runCbs(parsed.data);
+        pos =
+          typeof parsed.next_pos === "number" && parsed.next_pos > pos
+            ? parsed.next_pos
+            : chunkLen;
+        continue;
+      }
+
+      if (parsed.status === "fallback") {
+        data = parsed.data;
+        const failIndex =
+          typeof parsed.next_index === "number" &&
+          parsed.next_index >= cursor &&
+          parsed.next_index < chunkEnd
+            ? parsed.next_index
+            : cursor + pos;
+        data = runSingleJsScript(prepared[failIndex], data);
+        pos =
+          typeof parsed.next_pos === "number" && parsed.next_pos > pos
+            ? parsed.next_pos
+            : failIndex - cursor + 1;
+        continue;
+      }
+
+      for (let i = cursor + pos; i < prepared.length; i++) {
+        data = runSingleJsScript(prepared[i], data);
+      }
+      return data;
+    }
+
+    cursor = chunkEnd;
+  }
+
+  return data;
+}
 export function runRustRegexPipeline(
   initialData: string,
   prepared: readonly PreparedRegexScript[],
