@@ -219,6 +219,79 @@ describe("RapidCBS WASM integration", () => {
     expect(wasmOut).toBe(jsOut);
   });
 
+  test("does not read chat.note or greetings unless template references them", () => {
+    const char = characterStore.characters[0] as any;
+    const chat = char.chats[0] as any;
+    const noteGetter = vi.fn(() => "Stay in character");
+    const firstMsgGetter = vi.fn(() => "Welcome {{user}}!");
+    const altGreetingsGetter = vi.fn(() => ["Alt greeting for {{user}}"]);
+
+    const origNote = Object.getOwnPropertyDescriptor(chat, "note");
+    const origFirstMsg = Object.getOwnPropertyDescriptor(char, "firstMessage");
+    const origAltGreetings = Object.getOwnPropertyDescriptor(
+      char,
+      "alternateGreetings",
+    );
+
+    Object.defineProperty(chat, "note", {
+      configurable: true,
+      enumerable: true,
+      get: noteGetter,
+    });
+    Object.defineProperty(char, "firstMessage", {
+      configurable: true,
+      enumerable: true,
+      get: firstMsgGetter,
+    });
+    Object.defineProperty(char, "alternateGreetings", {
+      configurable: true,
+      enumerable: true,
+      get: altGreetingsGetter,
+    });
+
+    try {
+      settingsStore.state.useRapidCBS = true;
+      expect(
+        risuChatParser("Hello {{user}} from {{char}}, score={{getvar::score}}", {
+          db: settingsStore.state as any,
+        }),
+      ).toBe("Hello User from Alice, score=10");
+      expect(noteGetter).not.toHaveBeenCalled();
+      expect(firstMsgGetter).not.toHaveBeenCalled();
+      expect(altGreetingsGetter).not.toHaveBeenCalled();
+
+      expect(
+        risuChatParser("Desc: {{description}}", {
+          db: settingsStore.state as any,
+        }),
+      ).toBe("Desc: A helpful character for User");
+      expect(noteGetter).not.toHaveBeenCalled();
+
+      expect(
+        risuChatParser("Note: {{authornote}}", {
+          db: settingsStore.state as any,
+        }),
+      ).toBe("Note: Stay in character");
+      expect(noteGetter).toHaveBeenCalledTimes(1);
+
+      noteGetter.mockClear();
+      chat.globalAuthorNoteId = "shared-note-1";
+      expect(
+        risuChatParser("Note: {{authornote}}", {
+          db: settingsStore.state as any,
+        }),
+      ).toBe("Note: ");
+      expect(noteGetter).not.toHaveBeenCalled();
+    } finally {
+      delete chat.globalAuthorNoteId;
+      if (origNote) Object.defineProperty(chat, "note", origNote);
+      if (origFirstMsg) Object.defineProperty(char, "firstMessage", origFirstMsg);
+      if (origAltGreetings) {
+        Object.defineProperty(char, "alternateGreetings", origAltGreetings);
+      }
+    }
+  });
+
   test("gracefully falls back to JS for unsupported CBS tags (history, declare)", () => {
     const { jsOut, wasmOut } = parseBoth("{{history}}");
     expect(wasmOut).toBe(jsOut);
