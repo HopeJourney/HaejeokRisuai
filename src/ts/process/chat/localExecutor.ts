@@ -311,7 +311,7 @@ export class LocalChatExecutor implements ChatExecutor {
       if (abortSignal.aborted) return false;
       throw error;
     }
-    if (!response.ok) {
+    if (!response.ok || abortSignal.aborted) {
       if (trackGeneration) cancelChatGenerationStats(generationId);
       return false;
     }

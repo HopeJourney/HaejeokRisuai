@@ -730,14 +730,15 @@
         const controller = abortControllers.get(chatId)
         if(controller){
             controller.abort()
-            return
         }
-        const { localGenerationController } = await import('../../ts/process/chat/generationCancellation')
-        if(localGenerationController.abort(chatId)){
-            return
-        }
-        const { cancelNodeChatGeneration } = await import('../../ts/process/nodeRealtimeSync')
-        await cancelNodeChatGeneration(chatId)
+        const [{ localGenerationController }, { clearRemoteChatGeneration }, { cancelNodeChatGeneration }] = await Promise.all([
+            import('../../ts/process/chat/generationCancellation'),
+            import('../../ts/process/chat/runtimeState'),
+            import('../../ts/process/nodeRealtimeSync'),
+        ])
+        localGenerationController.abort(chatId)
+        clearRemoteChatGeneration(chatId)
+        void cancelNodeChatGeneration(chatId)
     }
 
     async function runAutoMode() {
@@ -1286,6 +1287,7 @@
 
                     {#if currentChatGenerating || doingChatInputTranslate}
                         <button
+                                type="button"
                                 aria-labelledby="cancel"
                                 class="peer-focus:border-textcolor bg-bgcolor flex justify-center border-y border-darkborderc items-center text-textcolor p-3 hover:bg-blue-500 hover:text-white transition-colors rs-chat-cancel-btn" onclick={abortChat}
                                 style:height={inputHeight}
