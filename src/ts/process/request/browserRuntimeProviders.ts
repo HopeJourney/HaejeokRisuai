@@ -19,6 +19,57 @@ import {
   getAdditionalParameters,
 } from "./shared";
 
+async function collectPluginStream(
+  stream: ReadableStream<string | Uint8Array>,
+  abortSignal?: AbortSignal | null,
+): Promise<{ aborted: boolean; text: string }> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let fullText = "";
+  let onAbort: (() => void) | null = null;
+  const abortedSentinel = Symbol("aborted");
+
+  const abortPromise = abortSignal
+    ? new Promise<typeof abortedSentinel>((resolve) => {
+        if (abortSignal.aborted) {
+          resolve(abortedSentinel);
+          return;
+        }
+        onAbort = () => resolve(abortedSentinel);
+        abortSignal.addEventListener("abort", onAbort, { once: true });
+      })
+    : null;
+
+  try {
+    while (true) {
+      const readPromise = reader.read();
+      const next = abortPromise
+        ? await Promise.race([readPromise, abortPromise])
+        : await readPromise;
+      if (next === abortedSentinel) {
+        void reader.cancel().catch(() => {});
+        return { aborted: true, text: "" };
+      }
+      if (next.done) break;
+      const chunk = next.value;
+      if (typeof chunk === "string") {
+        fullText += chunk;
+      } else if (chunk instanceof Uint8Array) {
+        fullText += decoder.decode(chunk, { stream: true });
+      } else if (chunk != null) {
+        fullText += String(chunk);
+      }
+    }
+    fullText += decoder.decode();
+    return { aborted: false, text: fullText };
+  } finally {
+    if (onAbort && abortSignal) {
+      abortSignal.removeEventListener("abort", onAbort);
+    }
+    reader.releaseLock();
+  }
+}
+
 export async function requestPlugin(
   arg: RequestDataArgumentExtended,
 ): Promise<requestDataResponse> {
@@ -150,6 +201,22 @@ export async function requestPlugin(
         model: responseModel,
       };
     } else if (d.content instanceof ReadableStream) {
+      if (!arg.useStreaming) {
+        const collected = await collectPluginStream(d.content, arg.abortSignal);
+        if (collected.aborted) {
+          return {
+            type: "fail",
+            result: "Aborted",
+            model: responseModel,
+          };
+        }
+        return {
+          type: "success",
+          result: collected.text,
+          model: responseModel,
+        };
+      }
+
       let fullText = "";
       const piper = new TransformStream<string, StreamResponseChunk>({
         transform(chunk, control) {
