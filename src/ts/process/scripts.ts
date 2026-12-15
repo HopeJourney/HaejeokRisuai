@@ -31,6 +31,14 @@ import { runLuaEditTrigger } from "./scriptings";
 import { pluginV2 } from "../plugins/plugins.svelte";
 import { runTrigger } from "./triggers";
 import { RegexCompileCache } from "./regexCompileCache";
+import { prepareRegexScripts } from "./regexPipeline";
+import {
+  clearRustRegexCache,
+  ensureRustRegexLoaded,
+  isRustRegexReady,
+  isRustRegexRenderEnabled,
+  runRustRegexPipeline,
+} from "./rustRegexRender";
 
 const dreg = /{{data}}/g;
 const randomness = /\|\|\|/g;
@@ -170,6 +178,7 @@ export function resetScriptCache() {
   processScriptCacheChars = 0;
   bestMatchCache.clear();
   compiledRegexCache.clear();
+  clearRustRegexCache();
 }
 
 export async function processScriptFull(
@@ -465,52 +474,93 @@ export async function processScriptFull(
     }
   }
 
-  let parsedScripts: pScript[] = [];
-  let orderChanged = false;
-  for (const script of scripts) {
-    if (script.ableFlag && script.flag?.includes("<")) {
-      const rregex = /<(.+?)>/g;
-      const scriptData = safeStructuredClone(script);
-      let order = 0;
-      const actions: string[] = [];
-      scriptData.flag = scriptData.flag?.replace(
-        rregex,
-        (v: string, p1: string) => {
-          const meta = p1.split(",").map((v) => v.trim());
-          for (const m of meta) {
-            if (m.startsWith("order ")) {
-              order = parseInt(m.substring(6));
-              orderChanged = true;
-            } else {
-              actions.push(m);
-            }
+  let handledByRust = false;
+  if (isRustRegexRenderEnabled(db)) {
+    if (!isRustRegexReady()) {
+      void ensureRustRegexLoaded();
+    } else {
+      const prepared = prepareRegexScripts(scripts, mode);
+      const rustResult = runRustRegexPipeline(
+        data,
+        prepared,
+        (text) =>
+          risuChatParser(text, {
+            chatID: chatID,
+            cbsConditions,
+            chatTarget,
+          }),
+        (preparedItem, currentData) => {
+          data = currentData;
+          try {
+            executeScript({
+              script: {
+                ...preparedItem.original,
+                flag: preparedItem.flags,
+              },
+              order: preparedItem.order,
+              actions: [...preparedItem.actions],
+            });
+          } catch (error) {
+            console.error(error);
           }
-
-          return "";
+          return data;
         },
       );
-      parsedScripts.push({
-        script: scriptData,
-        order,
-        actions,
-      });
-      continue;
+      if (rustResult !== null) {
+        data = rustResult;
+        handledByRust = true;
+      }
     }
-    parsedScripts.push({
-      script,
-      order: 0,
-      actions: [],
-    });
   }
 
-  if (orderChanged) {
-    parsedScripts.sort((a, b) => b.order - a.order); //sort by order
-  }
-  for (const script of parsedScripts) {
-    try {
-      executeScript(script);
-    } catch (error) {
-      console.error(error);
+  if (!handledByRust) {
+    let parsedScripts: pScript[] = [];
+    let orderChanged = false;
+    for (const script of scripts) {
+      if (script.ableFlag && script.flag?.includes("<")) {
+        const rregex = /<(.+?)>/g;
+        const scriptData = safeStructuredClone(script);
+        let order = 0;
+        const actions: string[] = [];
+        scriptData.flag = scriptData.flag?.replace(
+          rregex,
+          (v: string, p1: string) => {
+            const meta = p1.split(",").map((v) => v.trim());
+            for (const m of meta) {
+              if (m.startsWith("order ")) {
+                order = parseInt(m.substring(6));
+                orderChanged = true;
+              } else {
+                actions.push(m);
+              }
+            }
+
+            return "";
+          },
+        );
+        parsedScripts.push({
+          script: scriptData,
+          order,
+          actions,
+        });
+        continue;
+      }
+      parsedScripts.push({
+        script,
+        order: 0,
+        actions: [],
+      });
+    }
+
+    if (orderChanged) {
+      parsedScripts.sort((a, b) => b.order - a.order); //sort by order
+    }
+    for (const script of parsedScripts) {
+      try {
+        executeScript(script);
+      } catch (error) {
+        console.error(error);
+      }
     }
   }
 

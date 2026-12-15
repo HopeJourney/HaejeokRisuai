@@ -426,6 +426,16 @@ export const advancedSettingsItems: SettingItem[] = [
     showExperimental: true,
     classes: "mt-4",
   },
+  {
+    id: "adv.exp.rustRegexRender",
+    type: "check",
+    labelKey: "useRustRegexRender",
+    fallbackLabel: "Rust Regex Render Engine (WASM)",
+    bindKey: "useRustRegexRender",
+    condition: (ctx) => ctx.db.useExperimental,
+    showExperimental: true,
+    classes: "mt-4",
+  },
   // Unrecommended Section
   {
     id: "adv.cot",

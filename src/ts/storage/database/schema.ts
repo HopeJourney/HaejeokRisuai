@@ -338,6 +338,7 @@ export interface DatabaseSettings extends PresetSettings {
   notification: boolean;
   googleClaudeTokenizing: boolean;
   useRapidCBS?: boolean;
+  useRustRegexRender?: boolean;
   presetChain: string;
   legacyMediaFindings?: boolean;
   geminiStream?: boolean;

@@ -2550,6 +2550,7 @@ export const languageEnglish = {
   enableCustomFlags: "Enable Custom Flags",
   googleCloudTokenization: "Google Cloud Tokenization",
   useRapidCBS: "RapidCBS Engine (Rust WASM)",
+  useRustRegexRender: "Rust Regex Render Engine (WASM)",
   presetChain: "Preset Chain",
   legacyMediaFindings: "Legacy Media Findings",
   staticsDisclaimer:
