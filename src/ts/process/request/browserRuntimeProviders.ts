@@ -1,6 +1,7 @@
 import { presetStore } from "src/ts/stores/domain/presetStore.svelte";
 import { settingsStore } from "src/ts/stores/domain/settingsStore.svelte";
 import { language } from "../../../lang";
+import { addFetchLog, getFetchData } from "../../globalApi.svelte";
 import { pluginProcess, pluginV2 } from "../../plugins/plugins.svelte";
 
 import { unstringlizeChat } from "../stringlize";
@@ -50,32 +51,31 @@ export async function requestPlugin(
       };
     }
 
+    const providerArg = applyParameters(
+      {
+        prompt_chat: formated,
+        mode: arg.mode,
+        bias: [],
+        max_tokens: maxTokens,
+      },
+      [
+        "frequency_penalty",
+        "min_p",
+        "presence_penalty",
+        "repetition_penalty",
+        "top_k",
+        "top_p",
+        "temperature",
+      ],
+      {},
+      arg.mode,
+      {
+        modelId: arg.aiModel,
+      },
+    ) as any;
+
     const pluginPromise = v2Function
-      ? v2Function(
-          applyParameters(
-            {
-              prompt_chat: formated,
-              mode: arg.mode,
-              bias: [],
-              max_tokens: maxTokens,
-            },
-            [
-              "frequency_penalty",
-              "min_p",
-              "presence_penalty",
-              "repetition_penalty",
-              "top_k",
-              "top_p",
-              "temperature",
-            ],
-            {},
-            arg.mode,
-            {
-              modelId: arg.aiModel,
-            },
-          ) as any,
-          arg.abortSignal,
-        )
+      ? v2Function(providerArg, arg.abortSignal, { chatId: arg.chatId })
       : pluginProcess({
           bias: bias,
           prompt_chat: formated,
@@ -131,12 +131,22 @@ export async function requestPlugin(
         model: responseModel,
       };
     } else if (!d.success) {
+      const failText =
+        d.content instanceof ReadableStream
+          ? await new Response(d.content).text()
+          : d.content;
+      if (arg.chatId && !getFetchData(arg.chatId)) {
+        addFetchLog({
+          url: `plugin://${model}`,
+          body: providerArg,
+          response: failText ?? "",
+          success: false,
+          chatId: arg.chatId,
+        });
+      }
       return {
         type: "fail",
-        result:
-          d.content instanceof ReadableStream
-            ? await new Response(d.content).text()
-            : d.content,
+        result: failText,
         model: responseModel,
       };
     } else if (d.content instanceof ReadableStream) {
@@ -148,6 +158,17 @@ export async function requestPlugin(
             "0": fullText,
           });
         },
+        flush() {
+          if (arg.chatId && !getFetchData(arg.chatId)) {
+            addFetchLog({
+              url: `plugin://${model}`,
+              body: providerArg,
+              response: fullText,
+              success: true,
+              chatId: arg.chatId,
+            });
+          }
+        },
       });
 
       return {
@@ -156,6 +177,15 @@ export async function requestPlugin(
         model: responseModel,
       };
     } else {
+      if (arg.chatId && !getFetchData(arg.chatId)) {
+        addFetchLog({
+          url: `plugin://${model}`,
+          body: providerArg,
+          response: d.content ?? "",
+          success: true,
+          chatId: arg.chatId,
+        });
+      }
       return {
         type: "success",
         result: d.content ?? "",
