@@ -33,11 +33,12 @@ import { runTrigger } from "./triggers";
 import { RegexCompileCache } from "./regexCompileCache";
 import { prepareRegexScripts } from "./regexPipeline";
 import {
+  canUseRustRegexWorkerPool,
   clearRustRegexCache,
   ensureRustRegexLoaded,
   isRustRegexReady,
   isRustRegexRenderEnabled,
-  runRustRegexPipeline,
+  runRustRegexPipelineAsync,
 } from "./rustRegexRender";
 
 const dreg = /{{data}}/g;
@@ -476,11 +477,12 @@ export async function processScriptFull(
 
   let handledByRust = false;
   if (isRustRegexRenderEnabled(db)) {
-    if (!isRustRegexReady()) {
+    const useWorkerPool = canUseRustRegexWorkerPool();
+    if (!useWorkerPool && !isRustRegexReady()) {
       void ensureRustRegexLoaded();
     } else {
       const prepared = prepareRegexScripts(scripts, mode);
-      const rustResult = runRustRegexPipeline(
+      const rustResult = await runRustRegexPipelineAsync(
         data,
         prepared,
         (text) =>

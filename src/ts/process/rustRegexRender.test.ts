@@ -9,9 +9,23 @@ import {
   initRustRegexFromBytes,
   isRustRegexReady,
   isRustRegexRenderEnabled,
+  type RustRegexBatchResponse,
 } from "./rustRegexRender";
+import {
+  RustRegexWorkerPool,
+  setRustRegexWorkerPoolForTest,
+  type MinimalWorker,
+} from "./rustRegexWorkerPool";
+import type {
+  RustRegexWorkerRequest,
+  RustRegexWorkerResponse,
+} from "./rustRegexWorker";
 import { processScriptFull, resetScriptCache } from "./scripts";
 import { prepareRegexScripts } from "./regexPipeline";
+import {
+  register_script_set as wasmRegisterScriptSet,
+  run_registered_batch as wasmRunRegisteredBatch,
+} from "../../../packages/rust-render-wasm/pkg/rust_render_wasm.js";
 
 vi.mock("../authorNote", () => ({
   readNote: async (): Promise<string> => "",
@@ -337,5 +351,135 @@ describe("Rust Regex Render Engine (Phase 0 + Phase 1)", () => {
     );
     expect(prepared[0].canRunInRust).toBe(false);
     expect(prepared[1].canRunInRust).toBe(true);
+  });
+
+  test("RustRegexWorkerPool distributes concurrent messages, reuses script sets, and terminates idle workers", async () => {
+    let scriptsSentCount = 0;
+    let terminatedCount = 0;
+    const workerSetIds = new WeakMap<MinimalWorker, Map<string, number>>();
+
+    const createMockWorker = (): MinimalWorker => {
+      const sets = new Map<string, number>();
+      const worker: MinimalWorker = {
+        onmessage: null,
+        onerror: null,
+        postMessage(msg: RustRegexWorkerRequest) {
+          if (msg.type === "clear_cache") {
+            sets.clear();
+            return;
+          }
+          if (msg.scriptsJson !== undefined) {
+            scriptsSentCount++;
+          }
+          queueMicrotask(() => {
+            let setId = sets.get(msg.chunkKey);
+            if (setId === undefined) {
+              if (!msg.scriptsJson) {
+                const need: RustRegexWorkerResponse = {
+                  type: "need_scripts",
+                  id: msg.id,
+                };
+                worker.onmessage?.({ data: need } as MessageEvent<RustRegexWorkerResponse>);
+                return;
+              }
+              setId = wasmRegisterScriptSet(msg.chunkKey, msg.scriptsJson);
+              sets.set(msg.chunkKey, setId);
+            }
+            const raw = wasmRunRegisteredBatch(setId, msg.startPos, msg.input);
+            const parsed = JSON.parse(raw) as RustRegexBatchResponse;
+            const reply: RustRegexWorkerResponse = {
+              type: "result",
+              id: msg.id,
+              response: parsed,
+            };
+            worker.onmessage?.({ data: reply } as MessageEvent<RustRegexWorkerResponse>);
+          });
+        },
+        terminate() {
+          terminatedCount++;
+        },
+      };
+      workerSetIds.set(worker, sets);
+      return worker;
+    };
+
+    const pool = new RustRegexWorkerPool(2, createMockWorker, 30);
+    setRustRegexWorkerPoolForTest(pool);
+
+    try {
+      const scripts: customscript[] = [
+        {
+          comment: "wrap HP",
+          in: "HP:(\\d+)",
+          out: "<b>$1</b>",
+          type: "editdisplay",
+          ableFlag: true,
+          flag: "g<no_end_nl>",
+        },
+      ];
+      const char = makeChar(scripts);
+      settingsStore.state.useExperimental = true;
+      settingsStore.state.useRustRegexRender = true;
+
+      // Fire 12 concurrent messages simultaneously (simulating chat room load)
+      const results = await Promise.all(
+        Array.from({ length: 12 }, (_, i) =>
+          processScriptFull(char, `Msg #${i} HP:${100 + i}`, "editdisplay", i),
+        ),
+      );
+
+      for (let i = 0; i < 12; i++) {
+        expect(results[i].data).toBe(`Msg #${i} <b>${100 + i}</b>`);
+      }
+      // At most 2 workers spawned, so scriptsJson was sent at most twice across 12 messages
+      expect(pool.activeWorkerCount).toBeLessThanOrEqual(2);
+      expect(scriptsSentCount).toBeLessThanOrEqual(2);
+
+      // Wait for idle auto-termination (30ms timeout)
+      await new Promise((r) => setTimeout(r, 80));
+      expect(pool.activeWorkerCount).toBe(0);
+      expect(terminatedCount).toBeGreaterThanOrEqual(1);
+    } finally {
+      setRustRegexWorkerPoolForTest(null);
+    }
+  });
+
+  test("falls back cleanly to main-thread WASM/JS if a worker crashes", async () => {
+    const createCrashingWorker = (): MinimalWorker => {
+      const worker: MinimalWorker = {
+        onmessage: null,
+        onerror: null,
+        postMessage() {
+          queueMicrotask(() => {
+            worker.onerror?.(new Event("error"));
+          });
+        },
+        terminate() {},
+      };
+      return worker;
+    };
+
+    const pool = new RustRegexWorkerPool(1, createCrashingWorker, 0);
+    setRustRegexWorkerPoolForTest(pool);
+
+    try {
+      const scripts: customscript[] = [
+        {
+          comment: "replace",
+          in: "hello",
+          out: "HELLO",
+          type: "editdisplay",
+          ableFlag: false,
+        },
+      ];
+      const char = makeChar(scripts);
+      settingsStore.state.useExperimental = true;
+      settingsStore.state.useRustRegexRender = true;
+
+      const res = await processScriptFull(char, "hello world", "editdisplay", 0);
+      expect(res.data).toBe("HELLO world");
+    } finally {
+      setRustRegexWorkerPoolForTest(null);
+    }
   });
 });
