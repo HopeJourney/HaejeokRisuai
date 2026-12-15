@@ -60,6 +60,7 @@ const UNSUPPORTED_CBS_RE =
   /\{\{\s*(?:(?:user|char)?history|declare|__)(?:\s*[:}]|$)/i;
 const NEEDS_PROMPT_EXPAND_RE =
   /\{\{\s*(?:description|chardesc|personality|charpersona|scenario|exampledialogue|examplemessage|persona|userpersona|mainprompt|systemprompt|jb|jailbreak|globalnote|systemnote|ujb|authornote|call\s*::)/i;
+const NEEDS_AUTHOR_NOTE_RE = /\{\{\s*(?:authornote|call\s*::)/i;
 const NEEDS_CHAT_MSGS_RE =
   /\{\{\s*(?:previouscharchat|lastcharmessage|previoususerchat|lastusermessage|lastmessage|lastmessageid|lastmessageindex|previouschatlog|role|messageunixtimearray|idleduration|messageidleduration|messagetime|messagedate)/i;
 const NEEDS_LORE_OR_MODS_RE =
@@ -181,6 +182,7 @@ function buildRapidCbsContext(
     resolvedChara && typeof resolvedChara !== "string" ? resolvedChara : room;
 
   const needsPromptExpand = NEEDS_PROMPT_EXPAND_RE.test(da);
+  const needsAuthorNote = NEEDS_AUTHOR_NOTE_RE.test(da);
   const needsChatMsgs = needsPromptExpand || NEEDS_CHAT_MSGS_RE.test(da);
   const needsLoreOrMods = needsPromptExpand || NEEDS_LORE_OR_MODS_RE.test(da);
   const needsAssets = needsPromptExpand || NEEDS_ASSETS_RE.test(da);
@@ -198,15 +200,17 @@ function buildRapidCbsContext(
 
   const isGroup = speaker?.type === "group";
   const greetings: string[] = [];
-  if (speaker && speaker.type !== "group") {
-    greetings.push(speaker.firstMessage ?? "");
-    if (Array.isArray(speaker.alternateGreetings)) {
-      for (const alt of speaker.alternateGreetings) {
-        greetings.push(alt ?? "");
+  if (needsChatMsgs || needsPromptExpand) {
+    if (speaker && speaker.type !== "group") {
+      greetings.push(speaker.firstMessage ?? "");
+      if (Array.isArray(speaker.alternateGreetings)) {
+        for (const alt of speaker.alternateGreetings) {
+          greetings.push(alt ?? "");
+        }
       }
+    } else if (speaker?.type === "group") {
+      greetings.push(speaker.firstMessage ?? "");
     }
-  } else if (speaker?.type === "group") {
-    greetings.push(speaker.firstMessage ?? "");
   }
 
   let charLorebooks: string[] = [];
@@ -329,8 +333,11 @@ function buildRapidCbsContext(
       ? Boolean(modelInfo.flags?.includes(LLMFlags.hasPrefill))
       : aiModel.startsWith("claude");
 
-  const authorNote =
-    arg.authorNoteContent ?? arg.chatTarget?.authorNoteContent ?? chat?.note ?? "";
+  const authorNote = needsAuthorNote
+    ? (arg.authorNoteContent ??
+      arg.chatTarget?.authorNoteContent ??
+      (chat?.globalAuthorNoteId === undefined ? (chat?.note ?? "") : ""))
+    : "";
 
   const triggerId = arg.triggerId ?? get(CurrentTriggerIdStore) ?? null;
 
