@@ -4,23 +4,36 @@ import type {
 } from "./regexPipeline";
 
 type RunBatchFn = (input: string, scriptsJson: string) => string;
+type RegisterScriptSetFn = (setKey: string, scriptsJson: string) => number;
+type RunRegisteredBatchFn = (
+  setId: number,
+  startPos: number,
+  input: string,
+) => string;
 type ClearCacheFn = () => void;
 
 export interface RustRegexBatchResponse {
   ok: boolean;
-  status: "done" | "needs_cbs" | "fallback" | "error";
+  status: "done" | "needs_cbs" | "fallback" | "cache_miss" | "error";
   data: string;
   next_index?: number;
+  next_pos?: number;
   matched_count: number;
   fast_hits: number;
   fancy_hits: number;
   error?: string;
 }
 
+const MAX_TS_SET_CACHE_ENTRIES = 32;
+
 let wasmRunBatch: RunBatchFn | null = null;
+let wasmRegisterScriptSet: RegisterScriptSetFn | null = null;
+let wasmRunRegisteredBatch: RunRegisteredBatchFn | null = null;
 let wasmClearCache: ClearCacheFn | null = null;
 let loadPromise: Promise<boolean> | null = null;
 let loadFailed = false;
+
+const registeredSetIds = new Map<string, number>();
 
 export function isRustRegexRenderEnabled(
   db:
@@ -51,6 +64,8 @@ export function ensureRustRegexLoaded(): Promise<boolean> {
       .then(async (mod) => {
         await mod.default();
         wasmRunBatch = mod.run_regex_batch;
+        wasmRegisterScriptSet = mod.register_script_set;
+        wasmRunRegisteredBatch = mod.run_registered_batch;
         wasmClearCache = mod.clear_regex_cache;
         return true;
       })
@@ -72,12 +87,16 @@ export async function initRustRegexFromBytes(
   );
   mod.initSync({ module: wasmBytes });
   wasmRunBatch = mod.run_regex_batch;
+  wasmRegisterScriptSet = mod.register_script_set;
+  wasmRunRegisteredBatch = mod.run_registered_batch;
   wasmClearCache = mod.clear_regex_cache;
+  registeredSetIds.clear();
   loadFailed = false;
   return true;
 }
 
 export function clearRustRegexCache(): void {
+  registeredSetIds.clear();
   if (wasmClearCache) {
     try {
       wasmClearCache();
@@ -90,22 +109,85 @@ export function clearRustRegexCache(): void {
 export function resetRustRegexForTest(): void {
   clearRustRegexCache();
   wasmRunBatch = null;
+  wasmRegisterScriptSet = null;
+  wasmRunRegisteredBatch = null;
   wasmClearCache = null;
   loadPromise = null;
   loadFailed = false;
 }
 
+function buildChunkKey(
+  prepared: readonly PreparedRegexScript[],
+  start: number,
+  end: number,
+  resolvedFirstPattern: string,
+): string {
+  let key = `${start}:${end}`;
+  for (let i = start; i < end; i++) {
+    const item = prepared[i];
+    const pat = i === start ? resolvedFirstPattern : item.rawIn;
+    key += `\0${pat}\x01${item.outTemplate}\x01${item.flags}\x01${item.kind}`;
+  }
+  return key;
+}
+
+function getOrRegisterChunkSetId(
+  chunkKey: string,
+  prepared: readonly PreparedRegexScript[],
+  start: number,
+  end: number,
+  resolvedFirstPattern: string,
+): number {
+  if (!wasmRegisterScriptSet) {
+    return 0;
+  }
+
+  const cached = registeredSetIds.get(chunkKey);
+  if (cached !== undefined) {
+    registeredSetIds.delete(chunkKey);
+    registeredSetIds.set(chunkKey, cached);
+    return cached;
+  }
+
+  const chunk: RustRegexScriptInput[] = [];
+  for (let i = start; i < end; i++) {
+    const item = prepared[i];
+    chunk.push({
+      pattern: i === start ? resolvedFirstPattern : item.rawIn,
+      replacement: item.outTemplate,
+      flags: item.flags,
+      kind: item.kind as "replace" | "move_top" | "move_bottom",
+      index: i,
+    });
+  }
+
+  const id = wasmRegisterScriptSet(chunkKey, JSON.stringify(chunk));
+  if (id !== 0) {
+    registeredSetIds.set(chunkKey, id);
+    while (registeredSetIds.size > MAX_TS_SET_CACHE_ENTRIES) {
+      const oldest = registeredSetIds.keys().next().value;
+      if (oldest === undefined) break;
+      registeredSetIds.delete(oldest);
+    }
+  }
+  return id;
+}
+
 /**
  * Executes a prepared list of regex scripts using the Rust WASM engine
- * in contiguous pure chunks, pausing for host CBS evaluation only when a
- * replacement actually produces CBS tokens, and gracefully falling back to
- * the JS executor for side effects or unsupported regex syntax.
+ * in contiguous pure chunks, reusing pre-compiled script sets across calls
+ * (zero JSON serialization on cache hit), pausing for host CBS evaluation only
+ * when a replacement actually produces CBS tokens, and gracefully falling back
+ * to the JS executor for side effects or unsupported regex syntax.
  */
 export function runRustRegexPipeline(
   initialData: string,
   prepared: readonly PreparedRegexScript[],
   runCbs: (text: string) => string,
-  runSingleJsScript: (script: PreparedRegexScript, currentData: string) => string,
+  runSingleJsScript: (
+    script: PreparedRegexScript,
+    currentData: string,
+  ) => string,
 ): string | null {
   if (!wasmRunBatch) {
     return null;
@@ -125,26 +207,132 @@ export function runRustRegexPipeline(
     // Build a contiguous chunk of pure Rust-eligible scripts.
     // If a script after the first has `<cbs>` in its input pattern, stop before it
     // so any prior CBS variable mutations are reflected before evaluating its pattern.
-    const chunk: RustRegexScriptInput[] = [];
-    let chunkEnd = cursor;
+    let chunkEnd = cursor + 1;
     while (chunkEnd < prepared.length) {
       const item = prepared[chunkEnd];
-      if (!item.canRunInRust) {
+      if (!item.canRunInRust || item.hasCbsIn) {
         break;
       }
-      if (chunkEnd > cursor && item.hasCbsIn) {
-        break;
-      }
+      chunkEnd++;
+    }
 
-      const pattern = item.hasCbsIn ? runCbs(item.rawIn) : item.rawIn;
+    const firstPattern = current.hasCbsIn
+      ? runCbs(current.rawIn)
+      : current.rawIn;
+
+    if (wasmRegisterScriptSet && wasmRunRegisteredBatch) {
+      const chunkKey = buildChunkKey(prepared, cursor, chunkEnd, firstPattern);
+      let setId = getOrRegisterChunkSetId(
+        chunkKey,
+        prepared,
+        cursor,
+        chunkEnd,
+        firstPattern,
+      );
+
+      if (setId !== 0) {
+        let pos = 0;
+        const chunkLen = chunkEnd - cursor;
+
+        while (pos < chunkLen) {
+          let parsed: RustRegexBatchResponse;
+          try {
+            const raw = wasmRunRegisteredBatch(setId, pos, data);
+            parsed = JSON.parse(raw) as RustRegexBatchResponse;
+          } catch (err) {
+            console.warn(
+              "[RustRegexRender] WASM registered batch failed; falling back to JS:",
+              err,
+            );
+            for (let i = cursor + pos; i < prepared.length; i++) {
+              data = runSingleJsScript(prepared[i], data);
+            }
+            return data;
+          }
+
+          if (parsed.status === "cache_miss") {
+            // Re-register once if evicted on the Rust side
+            registeredSetIds.delete(chunkKey);
+            setId = getOrRegisterChunkSetId(
+              chunkKey,
+              prepared,
+              cursor,
+              chunkEnd,
+              firstPattern,
+            );
+            if (setId === 0) {
+              for (let i = cursor + pos; i < prepared.length; i++) {
+                data = runSingleJsScript(prepared[i], data);
+              }
+              return data;
+            }
+            continue;
+          }
+
+          if (!parsed.ok) {
+            console.warn(
+              "[RustRegexRender] Engine error; falling back to JS:",
+              parsed.error,
+            );
+            for (let i = cursor + pos; i < prepared.length; i++) {
+              data = runSingleJsScript(prepared[i], data);
+            }
+            return data;
+          }
+
+          if (parsed.status === "done") {
+            data = parsed.data;
+            pos = chunkLen;
+            break;
+          }
+
+          if (parsed.status === "needs_cbs") {
+            data = runCbs(parsed.data);
+            pos =
+              typeof parsed.next_pos === "number" && parsed.next_pos > pos
+                ? parsed.next_pos
+                : chunkLen;
+            continue;
+          }
+
+          if (parsed.status === "fallback") {
+            data = parsed.data;
+            const failIndex =
+              typeof parsed.next_index === "number" &&
+              parsed.next_index >= cursor &&
+              parsed.next_index < chunkEnd
+                ? parsed.next_index
+                : cursor + pos;
+            data = runSingleJsScript(prepared[failIndex], data);
+            pos =
+              typeof parsed.next_pos === "number" && parsed.next_pos > pos
+                ? parsed.next_pos
+                : failIndex - cursor + 1;
+            continue;
+          }
+
+          for (let i = cursor + pos; i < prepared.length; i++) {
+            data = runSingleJsScript(prepared[i], data);
+          }
+          return data;
+        }
+
+        cursor = chunkEnd;
+        continue;
+      }
+    }
+
+    // Legacy single-shot path (fallback if registration fails)
+    const chunk: RustRegexScriptInput[] = [];
+    for (let i = cursor; i < chunkEnd; i++) {
+      const item = prepared[i];
       chunk.push({
-        pattern,
+        pattern: i === cursor ? firstPattern : item.rawIn,
         replacement: item.outTemplate,
         flags: item.flags,
         kind: item.kind as "replace" | "move_top" | "move_bottom",
-        index: chunkEnd,
+        index: i,
       });
-      chunkEnd++;
     }
 
     let parsed: RustRegexBatchResponse;
@@ -163,10 +351,6 @@ export function runRustRegexPipeline(
     }
 
     if (!parsed.ok) {
-      console.warn(
-        "[RustRegexRender] Engine error; falling back to JS:",
-        parsed.error,
-      );
       for (let i = cursor; i < prepared.length; i++) {
         data = runSingleJsScript(prepared[i], data);
       }
@@ -176,19 +360,13 @@ export function runRustRegexPipeline(
     if (parsed.status === "done") {
       data = parsed.data;
       cursor = chunkEnd;
-      continue;
-    }
-
-    if (parsed.status === "needs_cbs") {
+    } else if (parsed.status === "needs_cbs") {
       data = runCbs(parsed.data);
       cursor =
         typeof parsed.next_index === "number" && parsed.next_index > cursor
           ? parsed.next_index
           : chunkEnd;
-      continue;
-    }
-
-    if (parsed.status === "fallback") {
+    } else if (parsed.status === "fallback") {
       data = parsed.data;
       const failIndex =
         typeof parsed.next_index === "number" &&
@@ -198,14 +376,12 @@ export function runRustRegexPipeline(
           : cursor;
       data = runSingleJsScript(prepared[failIndex], data);
       cursor = failIndex + 1;
-      continue;
+    } else {
+      for (let i = cursor; i < prepared.length; i++) {
+        data = runSingleJsScript(prepared[i], data);
+      }
+      return data;
     }
-
-    // Unexpected status: fall back cleanly for the remainder
-    for (let i = cursor; i < prepared.length; i++) {
-      data = runSingleJsScript(prepared[i], data);
-    }
-    return data;
   }
 
   return data;
