@@ -1,11 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { character, customscript } from "../storage/database/schema";
 import { settingsStore } from "../stores/domain/settingsStore.svelte";
 import { CharEmotion } from "../stores.svelte";
-import { get } from "svelte/store";
 import {
   initRustRegexFromBytes,
   isRustRegexReady,
@@ -14,136 +13,127 @@ import {
 import { processScriptFull, resetScriptCache } from "./scripts";
 import { prepareRegexScripts } from "./regexPipeline";
 
-vi.mock(import("../authorNote"), () => ({
-  readNote: async () => "",
+vi.mock("../authorNote", () => ({
+  readNote: async (): Promise<string> => "",
 }));
 
-vi.mock(import("../globalApi.svelte"), () => ({
-  downloadFile: async () => true,
-  aiWatermarkingLawApplies: () => false,
-  getFileSrc: () => Promise.resolve(""),
+vi.mock("../globalApi.svelte", () => ({
+  downloadFile: async (): Promise<boolean> => true,
+  aiWatermarkingLawApplies: (): boolean => false,
+  getFileSrc: (): Promise<string> => Promise.resolve(""),
 }));
 
-vi.mock(import("../alert"), () => ({
-  alertError: () => {},
-  alertNormal: () => {},
+vi.mock("../alert", () => ({
+  alertError: (): void => {},
+  alertNormal: (): void => {},
 }));
 
-vi.mock(import("./modules"), () => ({
-  getModuleAssets: () => [],
-  getModuleRegexScripts: () => [],
-  getModuleLorebooks: () => [],
-  getModules: () => [],
+vi.mock("./modules", () => ({
+  getModuleAssets: (): [string, string, string][] => [],
+  getModuleRegexScripts: (): customscript[] => [],
+  getModuleLorebooks: (): never[] => [],
+  getModules: (): never[] => [],
 }));
 
-vi.mock(
-  import("./scriptings"),
-  () =>
-    ({
-      runLuaEditTrigger: async (_char: unknown, _mode: unknown, data: unknown) =>
-        data,
-    }) as any,
-);
-
-vi.mock(import("./triggers"), () => ({
-  runTrigger: async () => null,
+vi.mock("./scriptings", () => ({
+  runLuaEditTrigger: async <T>(
+    _char: unknown,
+    _mode: unknown,
+    data: T,
+  ): Promise<T> => data,
 }));
 
-vi.mock(
-  import("../plugins/plugins.svelte"),
-  () =>
-    ({
-      pluginV2: {
-        editinput: new Set(),
-        editoutput: new Set(),
-        editprocess: new Set(),
-        editdisplay: new Set(),
-      },
-    }) as any,
-);
+vi.mock("./triggers", () => ({
+  runTrigger: async (): Promise<null> => null,
+}));
 
-vi.mock(
-  import("../stores/domain/presetStore.svelte"),
-  () =>
-    ({
-      presetStore: {
-        state: {
-          regex: [],
-          aiModel: "gpt-4o",
-          subModel: "gpt-4o-mini",
-          maxContext: 8192,
-          mainPrompt: "",
-          jailbreak: "",
-          globalNote: "",
-          templateDefaultVariables: "",
-        },
-      },
-    }) as any,
-);
+vi.mock("../plugins/plugins.svelte", () => ({
+  pluginV2: {
+    editinput: new Set<(content: string) => string | Promise<string>>(),
+    editoutput: new Set<(content: string) => string | Promise<string>>(),
+    editprocess: new Set<(content: string) => string | Promise<string>>(),
+    editdisplay: new Set<(content: string) => string | Promise<string>>(),
+  },
+}));
 
-vi.mock(
-  import("../stores/domain/characterStore.svelte"),
-  () =>
-    ({
-      characterStore: {
-        selectedId: 0,
-        currentCharacter: null,
-        currentChat: null,
-        characters: [
+vi.mock("../stores/domain/presetStore.svelte", () => ({
+  presetStore: {
+    state: {
+      regex: [] as customscript[],
+      aiModel: "gpt-4o",
+      subModel: "gpt-4o-mini",
+      maxContext: 8192,
+      mainPrompt: "",
+      jailbreak: "",
+      globalNote: "",
+      templateDefaultVariables: "",
+    },
+  },
+}));
+
+vi.mock("../stores/domain/characterStore.svelte", () => ({
+  characterStore: {
+    selectedId: 0,
+    currentCharacter: null,
+    currentChat: null,
+    characters: [
+      {
+        type: "character" as const,
+        chaId: "char-test",
+        name: "Alice",
+        nickname: "",
+        chatPage: 0,
+        emotionImages: [["happy", "happy.png"]] as [string, string][],
+        chats: [
           {
-            type: "character",
-            chaId: "char-test",
-            name: "Alice",
-            nickname: "",
-            chatPage: 0,
-            emotionImages: [["happy", "happy.png"]],
-            chats: [
-              {
-                id: "chat-test",
-                note: "",
-                fmIndex: -1,
-                scriptstate: {},
-                message: [{ role: "char", data: "hi" }],
-              },
-            ],
+            id: "chat-test",
+            note: "",
+            fmIndex: -1,
+            scriptstate: {} as Record<string, string>,
+            message: [{ role: "char" as const, data: "hi" }],
           },
         ],
       },
-    }) as any,
-);
+    ],
+  },
+}));
 
-vi.mock(
-  import("../stores/domain/settingsStore.svelte"),
-  () =>
-    ({
-      settingsStore: {
-        state: {
-          username: "Bob",
-          language: "en",
-          useExperimental: false,
-          useRustRegexRender: false,
-          dynamicAssets: false,
-          globalChatVariables: {},
-          personas: [{ name: "Bob", personaPrompt: "" }],
-          selectedPersona: 0,
-        },
-      },
-    }) as any,
-);
+vi.mock("../stores/domain/settingsStore.svelte", () => ({
+  settingsStore: {
+    state: {
+      username: "Bob",
+      language: "en",
+      useExperimental: false,
+      useRustRegexRender: false,
+      dynamicAssets: false,
+      globalChatVariables: {} as Record<string, string>,
+      personas: [{ name: "Bob", personaPrompt: "" }],
+      selectedPersona: 0,
+    },
+  },
+}));
 
-vi.mock(
-  import("../stores.svelte"),
-  () =>
-    ({
-      CharEmotion: writable<Record<string, [string, string, number][]>>({}),
-      scriptCacheRevision: 0,
-      selectedCharID: writable(0),
-      CurrentTriggerIdStore: writable(null),
-    }) as any,
-);
+vi.mock("../stores.svelte", () => ({
+  CharEmotion: writable<Record<string, [string, string, number][]>>({}),
+  scriptCacheRevision: 0,
+  selectedCharID: writable<number>(0),
+  CurrentTriggerIdStore: writable<string | null>(null),
+}));
+
+type TestCharacter = Pick<
+  character,
+  | "type"
+  | "chaId"
+  | "name"
+  | "nickname"
+  | "chatPage"
+  | "emotionImages"
+  | "customscript"
+  | "chats"
+>;
 
 function makeChar(customscript: customscript[]): character {
-  return {
+  const testChar: TestCharacter = {
     type: "character",
     chaId: "char-test",
     name: "Alice",
@@ -152,7 +142,8 @@ function makeChar(customscript: customscript[]): character {
     emotionImages: [["happy", "happy.png"]],
     customscript,
     chats: [],
-  } as unknown as character;
+  };
+  return testChar as character;
 }
 
 async function runBoth(input: string, scripts: customscript[]) {
