@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { get } from "svelte/store";
 import { flushSync, mount, unmount } from "svelte";
 import GenerationStatsFloat from "../../../lib/ChatScreens/GenerationStatsFloat.svelte";
+import ModelRequestToasts from "../../../lib/Others/ModelRequestToasts.svelte";
+import { notifyModelRequest, trackModelResponse } from "../request/modelRequestNotices";
 import {
   calculateChatGenerationMetrics,
   cancelChatGenerationStats,
@@ -13,14 +15,18 @@ import {
   updateChatGenerationModel,
 } from "./generationStats";
 
+const mockSettingsState = vi.hoisted(() => ({
+  generationStatsPosition: "bottom-right",
+}));
 vi.mock("../../stores/domain/settingsStore.svelte", () => ({
-  settingsStore: { state: { generationStatsPosition: "bottom-right" } },
+  settingsStore: { state: mockSettingsState },
 }));
 vi.mock("../../tokenizer", () => ({
   tokenize: async (text: string) => text.length,
 }));
 
 afterEach(() => {
+  mockSettingsState.generationStatsPosition = "bottom-right";
   for (const generationId of get(chatGenerationStats).keys()) {
     cancelChatGenerationStats(generationId);
   }
@@ -164,5 +170,73 @@ describe("chat generation stats", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(get(chatGenerationStats).has("completed")).toBe(false);
     expect(get(chatGenerationStats).has("active")).toBe(true);
+  });
+
+  it("exposes .rs-card structure and phase hints for picture-toast plugins", async () => {
+    vi.useFakeTimers();
+    startChatGenerationStats({
+      generationId: "pic-toast",
+      selectedChar: 0,
+      selectedChat: 0,
+      model: "gemini-test",
+    });
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    const component = mount(GenerationStatsFloat, {
+      target,
+      props: { selectedChar: 0, selectedChat: 0 },
+    });
+    try {
+      flushSync();
+      const card = target.querySelector(".rs-card")!;
+      expect(card).not.toBeNull();
+      expect(card.querySelector(".rs-body")).not.toBeNull();
+      expect(card.querySelector(".rs-row1")).not.toBeNull();
+      expect(card.querySelector(".rs-model")?.textContent).toContain("gemini-test");
+      expect(card.querySelector(".rs-phase")?.textContent).toMatch(/^Waiting for response/);
+
+      recordChatGenerationText("pic-toast", "hello");
+      flushSync();
+      await vi.advanceTimersByTimeAsync(300);
+      flushSync();
+      expect(card.querySelector(".rs-phase")?.textContent).toMatch(/^Responding/);
+      expect(card.querySelector(".rs-right")?.textContent).toBe("out 5");
+
+      completeChatGenerationStats("pic-toast", "hello");
+      flushSync();
+      expect(card.querySelector(".rs-phase")?.textContent).toMatch(/^Done/);
+    } finally {
+      await unmount(component);
+      target.remove();
+    }
+  });
+
+  it("respects generationStatsPosition in auxiliary ModelRequestToasts", async () => {
+    vi.useFakeTimers();
+    const finish = notifyModelRequest("aux-model", "submodel");
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    mockSettingsState.generationStatsPosition = "off";
+    const component = mount(ModelRequestToasts, { target });
+    try {
+      flushSync();
+      expect(target.querySelector(".rs-card")).toBeNull();
+
+      await unmount(component);
+      mockSettingsState.generationStatsPosition = "top-left";
+      const component2 = mount(ModelRequestToasts, { target });
+      try {
+        flushSync();
+        const container = target.querySelector("[data-position]");
+        expect(container?.getAttribute("data-position")).toBe("top-left");
+        expect(target.querySelector(".rs-card .rs-model")?.textContent).toContain("aux-model");
+      } finally {
+        await unmount(component2);
+      }
+    } finally {
+      await trackModelResponse(Promise.resolve({ type: "success", result: "ok" }), finish);
+      await vi.advanceTimersByTimeAsync(9_000);
+      target.remove();
+    }
   });
 });
