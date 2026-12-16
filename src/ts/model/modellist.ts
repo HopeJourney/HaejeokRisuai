@@ -1126,6 +1126,29 @@ function resolveModelInfo(id?: string | null): LLMModel {
       (model) => model.id === id,
     );
     if (pluginModel) return pluginModel;
+    const withoutPrefix = id.slice("pluginmodel:::".length) || id;
+    return {
+      id,
+      name: withoutPrefix,
+      shortName: withoutPrefix,
+      fullName: withoutPrefix,
+      internalID: id,
+      provider: LLMProvider.AsIs,
+      format: LLMFormat.Plugin,
+      flags: [LLMFlags.hasFullSystemPrompt],
+      parameters: [
+        "temperature",
+        "top_p",
+        "frequency_penalty",
+        "presence_penalty",
+        "repetition_penalty",
+        "min_p",
+        "top_a",
+        "top_k",
+        "thinking_tokens",
+      ],
+      tokenizer: LLMTokenizer.Unknown,
+    };
   }
 
   return {
