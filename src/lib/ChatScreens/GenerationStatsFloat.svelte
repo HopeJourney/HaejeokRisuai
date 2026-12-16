@@ -38,14 +38,14 @@
     let positionClass = $derived.by(() => {
         switch (position) {
             case 'bottom-left':
-                return 'bottom-20 left-4'
+                return 'bottom-20 left-4 items-start'
             case 'top-left':
-                return 'top-16 left-4'
+                return 'top-16 left-4 items-start'
             case 'top-right':
-                return 'top-16 right-4'
+                return 'top-16 right-4 items-end'
             case 'bottom-right':
             default:
-                return 'bottom-20 right-4'
+                return 'bottom-20 right-4 items-end'
         }
     })
 
@@ -81,7 +81,7 @@
 
 {#if position !== 'off' && ((visibleStats && metrics) || $modelRequestNotices.length > 0)}
     <div
-        class="pointer-events-none absolute {positionClass} z-40 flex max-w-[min(16rem,calc(100%-2rem))] flex-col items-stretch gap-2"
+        class="pointer-events-none absolute {positionClass} z-40 flex max-w-[calc(100%-2rem)] flex-col gap-2"
         data-position={position}
     >
         <ModelRequestNoticeStack />
