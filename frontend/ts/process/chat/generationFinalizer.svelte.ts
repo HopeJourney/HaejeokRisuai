@@ -106,7 +106,7 @@ async function attachGenerationInfoToLastMessage(
   const sql = await getSqlStorage();
   const messages = await sql.message.list(chatId, { mode: "full" });
   const lastMessage = messages.at(-1);
-  if (!lastMessage?.generationInfo) return;
+  if (!lastMessage || lastMessage.role !== "char") return;
   lastMessage.generationInfo = generationInfo;
   if (!lastMessage.chatId) lastMessage.chatId = v4();
   await sql.message.save(chatId, {
