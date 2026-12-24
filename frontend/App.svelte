@@ -75,6 +75,8 @@
   import { createSqlQuery } from "./ts/storage/sql/sqlQuery.svelte";
   import { trackSettingKeys } from "./ts/storage/sql/storageEvents.svelte";
   import type { SettingFields } from "@risuai/protocol/domain/setting.ts";
+  import { risuHelperBridge } from "./ts/risuHelper/state.svelte";
+  import RisuHelperDockButton from "./lib/Others/RisuHelper/RisuHelperDockButton.svelte";
 
   const auxiliaryChatLaunch = isTauri
     ? parseTauriChatWorkspaceLaunch(location.search)
@@ -91,6 +93,7 @@
     "macosSidebarOpacity",
     "autoHideAndroidNavigationBar",
     "autoHideAndroidNavigationBarInSidebar",
+    "enableRisuHelper",
   ] as const satisfies readonly (keyof SettingFields)[];
 
   type AppSettingsKey = (typeof appSettingsKeys)[number];
@@ -104,6 +107,7 @@
     macosSidebarOpacity: 0,
     autoHideAndroidNavigationBar: false,
     autoHideAndroidNavigationBarInSidebar: false,
+    enableRisuHelper: true,
   };
 
   const appSettingsQuery = createSqlQuery({
@@ -243,6 +247,8 @@
     import("./lib/Others/CustomSidebarConfig.svelte");
   const assetManagerLoader = () =>
     import("./lib/Others/AssetManagerModal.svelte");
+  const risuHelperPanelLoader = () =>
+    import("./lib/Others/RisuHelper/RisuHelperPanel.svelte");
   const savePopupLoader = () => import("./lib/Others/SavePopupIcon.svelte");
 
   $effect(() => {
@@ -614,6 +620,12 @@
   {/if}
   {#if assetManagerModalStore.open}
     <LazyComponent loader={assetManagerLoader} />
+  {/if}
+  {#if $appShellReady && appSettings.didFirstSetup && !detachedChatWindow && !aprilFools && (appSettings.enableRisuHelper ?? true)}
+    <RisuHelperDockButton />
+    {#if risuHelperBridge.open}
+      <LazyComponent loader={risuHelperPanelLoader} />
+    {/if}
   {/if}
 </main>
 

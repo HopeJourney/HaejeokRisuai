@@ -174,8 +174,16 @@
     showTabBar?: boolean;
   }
 
+  import { risuHelperBridge } from "src/ts/risuHelper/state.svelte";
+
   let messageInput: string = $state("");
   let messageInputTranslate: string = $state("");
+  $effect(() => {
+    const pending = risuHelperBridge.pendingChatInput;
+    if (!pending) return;
+    messageInput = pending.text;
+    risuHelperBridge.pendingChatInput = null;
+  });
   let openMenu = $state(false);
   let autoMode = $state(false);
   let fileInput: string[] = $state([]);
