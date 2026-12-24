@@ -226,12 +226,6 @@ import type { character } from "@risuai/protocol/domain/legacy/character.ts";// 
         clearBatchCache()
     }
 
-    function toggleParticipant(name: string, excluded: boolean) {
-        excludedParticipants = excluded
-            ? [...excludedParticipants, name]
-            : excludedParticipants.filter((n) => n !== name)
-    }
-
     // ── Fit / zoom ───────────────────────────────────────────────────────
     function fitToViewport() {
         if (!viewportEl) return
