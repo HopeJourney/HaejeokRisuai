@@ -58,6 +58,9 @@ export const llmMainApi: ScriptingApiDefinition = {
           result: "Error: " + extra.error,
         });
       }
+      if (ctx.state.messagesMutated) {
+        await ctx.state.flushMessages?.();
+      }
       const result = await requestChatData(
         {
           formated: promptbody,
