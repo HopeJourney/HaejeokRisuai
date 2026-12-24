@@ -4,6 +4,17 @@ import type { RegisterCallbackResult } from "../../types";
 let axModelOverride: string | undefined;
 
 /**
+ * Returns the active per-module or sandbox auxiliary model override set by
+ * `withAxModel`, if any.
+ * `withAxModel`로 설정된 현재 모듈/샌드박스 보조 모델 재정의 값을 반환함.
+ *
+ * @returns Active override model id, or `undefined`. 활성 재정의 모델 ID 또는 `undefined`.
+ */
+export function getAxModelOverride(): string | undefined {
+  return axModelOverride;
+}
+
+/**
  * Runs a synchronous CBS parse in which `{{axmodel}}` reports `model`, the
  * auxiliary model a module or bundle actually requests with.
  *

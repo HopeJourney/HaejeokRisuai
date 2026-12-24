@@ -1,4 +1,5 @@
 import type { RCBSArgs, RCBSHost } from "@panpka/rapidcbs";
+import { getAxModelOverride } from "@risuai/cbs";
 import { get } from "svelte/store";
 import { LLMFlags } from "../model/types";
 import { getModelInfo } from "../model/modellist";
@@ -157,10 +158,12 @@ const rapidCbsHost: RCBSHost<RapidCbsCallArgs> = {
         return preset.aiModel?.startsWith("xcustom:::")
           ? modelInfo.name
           : (preset.aiModel ?? "");
-      case "auxModel":
-        return preset.subModel?.startsWith("xcustom:::")
-          ? getModelInfo(preset.subModel).name
-          : (preset.subModel ?? "");
+      case "auxModel": {
+        const subModel = getAxModelOverride() || preset.subModel;
+        return subModel?.startsWith("xcustom:::")
+          ? getModelInfo(subModel).name
+          : (subModel ?? "");
+      }
       case "modelFormat":
         return String(modelInfo.format ?? "");
       case "modelProvider":
@@ -398,6 +401,9 @@ export function tryParseWithRapidCbs(
 ): string | null {
   const isVitest =
     typeof process !== "undefined" && Boolean(process.env?.VITEST);
+  if (!isVitest && !currentCbsSettings().useRapidCBS) {
+    return null;
+  }
   if (
     !ready &&
     !permanentlyDisabled &&
