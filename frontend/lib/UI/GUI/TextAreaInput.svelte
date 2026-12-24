@@ -131,6 +131,7 @@
     import { Maximize2 } from '@lucide/svelte';
     import { textAreaSize, textAreaTextSize } from 'src/ts/gui/guisize'
     import { highlighter, getNewHighlightId, removeHighlight, AllCBS } from 'src/ts/gui/highlight'
+    import { sleep } from 'src/ts/util/util';
     import { onDestroy, onMount } from 'svelte';
     import { disableHighlight, MobileGUI, popUpEditorStore } from 'src/ts/core/stores.svelte';
     import { createSqlQuery } from "src/ts/storage/sql/sqlQuery.svelte";
