@@ -414,7 +414,7 @@ export class LocalChatExecutor implements ChatExecutor {
       }
       throw error;
     }
-    if (!response.ok) {
+    if (!response.ok || isAborted(state.setup.abortSignal)) {
       if (state.trackGeneration) {
         cancelChatGenerationStats(state.plan.generationId);
       }
