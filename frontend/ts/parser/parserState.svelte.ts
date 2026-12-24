@@ -117,6 +117,10 @@ function isVitestEnv(): boolean {
   return typeof process !== "undefined" && Boolean(process.env?.VITEST);
 }
 
+let lastSyncedPresetJson = "";
+let lastSyncedSettingsJson = "";
+let lastSyncedModulesSig = "";
+
 /**
  * Loads the active preset settings from SQL storage into the reactive parser
  * cache so `{{model}}`, `{{axmodel}}`, and other preset-backed macros reflect
@@ -137,11 +141,15 @@ async function refreshActiveParserPreset(): Promise<void> {
         const first = await sql.preset.list({ offset: 0, limit: 1 });
         targetId = first[0]?.id ?? null;
       }
-      if (!targetId) {
-        syncedActivePreset = DEFAULT_PARSER_PRESET;
-      } else {
-        const raw = await sql.preset.read(targetId, ...ALL_PARSER_PRESET_KEYS);
-        syncedActivePreset = createPresetSettings(raw);
+      const nextPreset = !targetId
+        ? DEFAULT_PARSER_PRESET
+        : createPresetSettings(
+            await sql.preset.read(targetId, ...ALL_PARSER_PRESET_KEYS),
+          );
+      const nextJson = JSON.stringify(nextPreset);
+      if (nextJson !== lastSyncedPresetJson) {
+        lastSyncedPresetJson = nextJson;
+        syncedActivePreset = nextPreset;
       }
       presetSyncLoaded = true;
     } catch {
@@ -163,7 +171,12 @@ async function refreshSyncedParserSettings(): Promise<void> {
   if (settingsSyncInflight) return settingsSyncInflight;
   const run = (async () => {
     try {
-      syncedParserSettings = await loadParserSettings();
+      const nextSettings = await loadParserSettings();
+      const nextJson = JSON.stringify(nextSettings);
+      if (nextJson !== lastSyncedSettingsJson) {
+        lastSyncedSettingsJson = nextJson;
+        syncedParserSettings = nextSettings;
+      }
       settingsSyncLoaded = true;
     } catch {
       // Ignore when SQL storage is unavailable (e.g. isolated unit tests).
@@ -200,8 +213,12 @@ async function refreshSyncedParserModules(force = false): Promise<void> {
       getModuleLorebooks(char, undefined, chat),
     ]);
     if (token !== modulesSyncToken) return;
-    syncedActiveModules = modules;
-    syncedActiveModuleLorebooks = lorebooks;
+    const sig = `${modules.map((m) => `${m.id}:${m.namespace ?? ""}:${m.assets?.length ?? 0}`).join("\x1f")}\x1e${lorebooks.length}`;
+    if (sig !== lastSyncedModulesSig) {
+      lastSyncedModulesSig = sig;
+      syncedActiveModules = modules;
+      syncedActiveModuleLorebooks = lorebooks;
+    }
   } catch {
     // Ignore when SQL storage is unavailable (e.g. isolated unit tests).
   }
@@ -236,19 +253,47 @@ export function syncActiveParserRoom(
     syncedActiveModules = EMPTY_PARSER_MODULES;
     syncedActiveModuleLorebooks = EMPTY_PARSER_MODULE_LOREBOOKS;
     modulesSyncKey = "";
+    lastSyncedModulesSig = "";
     modulesSyncToken += 1;
     return;
   }
-  syncedActiveCharacter = room.character ?? undefined;
-  syncedActiveChat = room.chat
-    ? {
+  const nextChar = room.character ?? undefined;
+  const prevChar = untrack(() => syncedActiveCharacter);
+  if (nextChar !== prevChar) {
+    syncedActiveCharacter = nextChar;
+  }
+  const prevChat = untrack(() => syncedActiveChat);
+  if (!room.chat) {
+    if (prevChat !== undefined) syncedActiveChat = undefined;
+  } else {
+    const nextMessages = room.messages ?? [];
+    const nextOffset = room.messageOffset ?? 0;
+    const sameChat =
+      prevChat !== undefined &&
+      prevChat.id === room.chat.id &&
+      prevChat.message === nextMessages &&
+      prevChat.messageOffset === nextOffset &&
+      prevChat.note === room.chat.note &&
+      prevChat.name === room.chat.name &&
+      prevChat.localLore === room.chat.localLore &&
+      prevChat.modules === room.chat.modules &&
+      prevChat.bindedPersona === room.chat.bindedPersona;
+    if (!sameChat) {
+      syncedActiveChat = {
         ...room.chat,
-        message: room.messages ?? [],
-        messageOffset: room.messageOffset ?? 0,
-      }
-    : undefined;
-  syncedActiveUserName = room.userName ?? undefined;
-  syncedActivePersonaPrompt = room.personaPrompt ?? undefined;
+        message: nextMessages,
+        messageOffset: nextOffset,
+      };
+    }
+  }
+  const nextUserName = room.userName ?? undefined;
+  if (nextUserName !== untrack(() => syncedActiveUserName)) {
+    syncedActiveUserName = nextUserName;
+  }
+  const nextPersonaPrompt = room.personaPrompt ?? undefined;
+  if (nextPersonaPrompt !== untrack(() => syncedActivePersonaPrompt)) {
+    syncedActivePersonaPrompt = nextPersonaPrompt;
+  }
   untrack(() => {
     void refreshSyncedParserModules();
   });
@@ -547,11 +592,14 @@ const PARSER_SETTING_KEYS = [
   "useRapidCBS",
 ] as const;
 
+const PARSER_SETTING_KEY_SET = new Set<string>(PARSER_SETTING_KEYS);
+
 const parserSettingsCache = new SqlReadCache<string, ParserSettingsView>({
   maxEntries: 2,
 });
 
-onStorageChanged("setting", () => {
+onStorageChanged("setting", (changedKey) => {
+  if (changedKey && !PARSER_SETTING_KEY_SET.has(changedKey)) return;
   parserSettingsCache.invalidatePrefix("setting:");
   void refreshSyncedParserSettings();
 });
