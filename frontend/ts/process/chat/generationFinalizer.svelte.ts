@@ -211,6 +211,7 @@ async function completeGeneration(options: FinalizeChatGenerationOptions) {
   options.stageTimings.stage4Duration =
     Date.now() - options.stageTimings.stage4Start;
   updateGenerationStageTimings(options.generationInfo, options.stageTimings);
+  await attachGenerationInfoToLastMessage(options.generationInfo);
   await commitRecentMessages();
 }
 
