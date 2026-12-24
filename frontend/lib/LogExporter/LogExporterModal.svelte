@@ -79,6 +79,9 @@ import type { character } from "@risuai/protocol/domain/legacy/character.ts";// 
     const viewWidth = $derived(settings.previewWidth || 800)
     const fontSize = $derived(settings.previewFontSize || 16)
 
+    const allParticipants: string[] = $derived(
+        Array.from(new Set(allMessages.map((m) => m.name)))
+    )
     const visibleMessages: LogMessageData[] = $derived(
         allMessages.filter((m) => !excludedParticipants.includes(m.name))
     )
@@ -139,6 +142,7 @@ import type { character } from "@risuai/protocol/domain/legacy/character.ts";// 
     })
 
     function resetViewState() {
+        excludedParticipants = []
         selectedIndices = new Set()
         lastSelectedIndex = null
         activeDesktopTab = 'style'
@@ -150,6 +154,12 @@ import type { character } from "@risuai/protocol/domain/legacy/character.ts";// 
         moreMenuOpen = false
         copySuccess = false
         formatPreview = ''
+    }
+
+    function toggleParticipant(name: string, excluded: boolean) {
+        excludedParticipants = excluded
+            ? (excludedParticipants.includes(name) ? excludedParticipants : [...excludedParticipants, name])
+            : excludedParticipants.filter((n) => n !== name)
     }
 
     // ── Progress helpers ─────────────────────────────────────────────────
@@ -498,7 +508,7 @@ import type { character } from "@risuai/protocol/domain/legacy/character.ts";// 
                                         bind:activeTab={activeDesktopTab}
                                         {settings}
                                         onChange={setSetting}
-                                        participants={[...viewData.participants]}
+                                        participants={allParticipants}
                                         {excludedParticipants}
                                         onToggleParticipant={toggleParticipant}
                                     />
@@ -754,7 +764,7 @@ import type { character } from "@risuai/protocol/domain/legacy/character.ts";// 
                                     showTabBar={false}
                                     {settings}
                                     onChange={setSetting}
-                                    participants={[...viewData.participants]}
+                                    participants={allParticipants}
                                     {excludedParticipants}
                                     onToggleParticipant={toggleParticipant}
                                 />
