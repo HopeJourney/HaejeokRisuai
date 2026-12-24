@@ -96,6 +96,12 @@ let presetSyncLoaded = false;
 let presetSyncInflight: Promise<void> | null = null;
 let settingsSyncLoaded = false;
 let settingsSyncInflight: Promise<void> | null = null;
+let syncedActiveModules = $state.raw<ParserModules>(EMPTY_PARSER_MODULES);
+let syncedActiveModuleLorebooks = $state.raw<ParserModuleLorebooks>(
+  EMPTY_PARSER_MODULE_LOREBOOKS,
+);
+let modulesSyncKey = "";
+let modulesSyncToken = 0;
 
 const ALL_PARSER_PRESET_KEYS: [
   keyof PresetFields,
@@ -169,6 +175,36 @@ async function refreshSyncedParserSettings(): Promise<void> {
 }
 
 /**
+ * Refreshes the reactive module and module-lorebook caches for the currently
+ * synced character and chat so CBS macros like `{{module_enabled::...}}`,
+ * `{{module_assetlist::...}}`, and `{{lorebook}}` stay accurate outside
+ * `parseMarkdownFlow`.
+ * `parseMarkdownFlow` 외부에서도 `{{module_enabled::...}}`,
+ * `{{module_assetlist::...}}`, `{{lorebook}}` 매크로가 정확히 동작하도록
+ * 현재 동기화된 캐릭터·채팅의 모듈 및 모듈 로어북 캐시를 갱신함.
+ */
+async function refreshSyncedParserModules(force = false): Promise<void> {
+  if (isVitestEnv()) return;
+  const char = syncedActiveCharacter;
+  const chat = syncedActiveChat;
+  const key = `${char?.chaId ?? ""}::${chat?.id ?? ""}`;
+  if (!force && key === modulesSyncKey) return;
+  modulesSyncKey = key;
+  const token = ++modulesSyncToken;
+  try {
+    const [modules, lorebooks] = await Promise.all([
+      getModules(char, undefined, chat),
+      getModuleLorebooks(char, undefined, chat),
+    ]);
+    if (token !== modulesSyncToken) return;
+    syncedActiveModules = modules;
+    syncedActiveModuleLorebooks = lorebooks;
+  } catch {
+    // Ignore when SQL storage is unavailable (e.g. isolated unit tests).
+  }
+}
+
+/**
  * Publishes the active chat screen's already-loaded character, chat metadata,
  * message list, and active persona fields to the CBS parser without issuing
  * duplicate SQL queries. Pass `null` when the chat screen unmounts to release
@@ -194,6 +230,10 @@ export function syncActiveParserRoom(
     syncedActiveChat = undefined;
     syncedActiveUserName = undefined;
     syncedActivePersonaPrompt = undefined;
+    syncedActiveModules = EMPTY_PARSER_MODULES;
+    syncedActiveModuleLorebooks = EMPTY_PARSER_MODULE_LOREBOOKS;
+    modulesSyncKey = "";
+    modulesSyncToken += 1;
     return;
   }
   syncedActiveCharacter = room.character ?? undefined;
@@ -206,6 +246,7 @@ export function syncActiveParserRoom(
     : undefined;
   syncedActiveUserName = room.userName ?? undefined;
   syncedActivePersonaPrompt = room.personaPrompt ?? undefined;
+  void refreshSyncedParserModules();
 }
 
 /**
@@ -514,6 +555,18 @@ onStorageChanged("preset", () => {
   void refreshActiveParserPreset();
 });
 
+onStorageChanged("module", () => {
+  void refreshSyncedParserModules(true);
+});
+
+onStorageChanged("chat", () => {
+  void refreshSyncedParserModules(true);
+});
+
+onStorageChanged("character", () => {
+  void refreshSyncedParserModules(true);
+});
+
 /**
  * Loads parser-relevant settings directly from SQL storage with defaults,
  * coalescing concurrent reads via singleflight until settings change.
@@ -718,7 +771,7 @@ export function currentParserModules(): ParserModules {
   return (
     activeParserModules ??
     findLatestFrameField("modules") ??
-    EMPTY_PARSER_MODULES
+    syncedActiveModules
   );
 }
 
@@ -732,7 +785,7 @@ export function currentParserModuleLorebooks(): ParserModuleLorebooks {
   return (
     activeParserModuleLorebooks ??
     findLatestFrameField("moduleLorebooks") ??
-    EMPTY_PARSER_MODULE_LOREBOOKS
+    syncedActiveModuleLorebooks
   );
 }
 

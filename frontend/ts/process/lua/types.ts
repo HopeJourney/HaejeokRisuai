@@ -11,6 +11,7 @@ import type { LuaEngine } from "wasmoon";
 import type { ChatExecutionTarget } from "src/ts/process/request/requestContracts";
 import type { character } from "@risuai/protocol/domain/legacy/character.ts";
 import type { CharacterRuntimeFields } from "../../character/characterParseFields";
+import type { describeModuleSandbox } from "../modules/modules";
 import type { Mutex } from "../../util/mutex";
 
 export type Chat = ChatFields & { message: Message[] };
@@ -53,6 +54,9 @@ export interface ScriptingEngineState {
     sourceModuleId: string | undefined;
   }>;
   preloadedModuleSubModels?: Map<string, string>;
+  preloadedModuleSandbox?: Awaited<ReturnType<typeof describeModuleSandbox>>;
+  preloadedPersonaName?: string;
+  preloadedPersonaPrompt?: string;
 }
 
 export interface RunScriptedArg {
@@ -77,6 +81,9 @@ export interface RunScriptedArg {
     sourceModuleId: string | undefined;
   }>;
   preloadedModuleSubModels?: Map<string, string>;
+  preloadedModuleSandbox?: Awaited<ReturnType<typeof describeModuleSandbox>>;
+  preloadedPersonaName?: string;
+  preloadedPersonaPrompt?: string;
 }
 
 export type LuaApiFunction = (...args: never[]) => unknown;

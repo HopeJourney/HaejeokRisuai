@@ -7,6 +7,8 @@ import { getCachedAuthorNote } from "src/ts/storage/sql/character/authorNoteCach
 import { NoteSource } from "../../chat/authorNote";
 import { getChatVar, setChatVar } from "../../parser/chatVar.svelte";
 import { commitChatMessages } from "../../storage/sql/messagePersistence";
+import { describeModuleSandbox } from "../modules/modules";
+import { getPersonaPrompt, getUserName } from "../../util/util";
 import {
   ScriptingEditDisplayIds,
   ScriptingLowLevelIds,
@@ -145,27 +147,38 @@ export async function prepareExecutionState(
   engineState.sandboxGroupId = arg.sandboxGroupId;
   engineState.sandboxInstanceId = arg.sandboxInstanceId;
   engineState.sandboxModuleIds = arg.sandboxModuleIds;
-  const moduleLoreSources =
-    char && char.type !== "group"
-      ? await getModuleLorebooksWithSource(
-          char,
-          resolveModuleOverrideIds(engineState),
-          chat,
-        )
-      : [];
+  const [moduleLoreSources, moduleSandbox, personaName, personaPrompt] =
+    await Promise.all([
+      char && char.type !== "group"
+        ? getModuleLorebooksWithSource(
+            char,
+            resolveModuleOverrideIds(engineState),
+            chat,
+          )
+        : Promise.resolve([]),
+      describeModuleSandbox(arg.sandboxGroupId, arg.sandboxModuleIds),
+      getUserName(arg.chatTarget),
+      getPersonaPrompt(arg.chatTarget),
+    ]);
   engineState.preloadedModuleLoreSources = moduleLoreSources;
+  engineState.preloadedModuleSandbox = moduleSandbox;
+  engineState.preloadedPersonaName = personaName;
+  engineState.preloadedPersonaPrompt = personaPrompt;
+
   const moduleSubModels = new Map<string, string>();
-  if (char && char.type !== "group" && moduleLoreSources.length > 0) {
-    const enableModuleSubModel = await execution.sql.setting.get(
-      "enableModuleSubModel",
-    );
-    if (enableModuleSubModel) {
-      const moduleIdSet = new Set<string>();
-      for (const entry of moduleLoreSources) {
-        if (entry.sourceModuleId) moduleIdSet.add(entry.sourceModuleId);
-      }
-      const moduleIds = [...moduleIdSet];
-      if (moduleIds.length > 0) {
+  if (char && char.type !== "group") {
+    const moduleIdSet = new Set<string>();
+    for (const entry of moduleLoreSources) {
+      if (entry.sourceModuleId) moduleIdSet.add(entry.sourceModuleId);
+    }
+    if (arg.sandboxOwnerModuleId) moduleIdSet.add(arg.sandboxOwnerModuleId);
+    if (arg.sourceModuleId) moduleIdSet.add(arg.sourceModuleId);
+    const moduleIds = [...moduleIdSet];
+    if (moduleIds.length > 0) {
+      const enableModuleSubModel = await execution.sql.setting.get(
+        "enableModuleSubModel",
+      );
+      if (enableModuleSubModel) {
         const modules = await getModules(char, moduleIds, chat);
         for (const mod of modules) {
           if (mod.subModel) moduleSubModels.set(mod.id, mod.subModel);
