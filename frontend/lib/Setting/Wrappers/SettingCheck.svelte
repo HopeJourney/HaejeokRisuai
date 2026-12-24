@@ -50,12 +50,18 @@
             if (nextValue === currentValue) return;
             pendingValue = nextValue;
             inFlightWrites += 1;
-            void setSettingValue(item, nextValue, ctx).finally(() => {
-                inFlightWrites -= 1;
-                if (inFlightWrites === 0 && getSettingValue(item, ctx) === true === pendingValue) {
-                    pendingValue = undefined;
-                }
-            });
+            void setSettingValue(item, nextValue, ctx)
+                .catch(() => {
+                    if (pendingValue === nextValue) {
+                        pendingValue = undefined;
+                    }
+                })
+                .finally(() => {
+                    inFlightWrites -= 1;
+                    if (inFlightWrites === 0 && (getSettingValue(item, ctx) === true) === pendingValue) {
+                        pendingValue = undefined;
+                    }
+                });
         });
     }
 </script>

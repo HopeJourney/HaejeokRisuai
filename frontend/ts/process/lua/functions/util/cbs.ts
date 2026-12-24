@@ -29,7 +29,12 @@ export const cbsApi: ScriptingApiDefinition = {
         mode: ctx.mode,
       });
 
-      return withAxModel(ctx.state.subModel, () =>
+      const sandboxOwnerSubModel = ctx.state.sandboxOwnerModuleId
+        ? ctx.state.preloadedModuleSubModels?.get(ctx.state.sandboxOwnerModuleId)
+        : undefined;
+      const axModel = sandboxOwnerSubModel ?? ctx.state.subModel;
+
+      return withAxModel(axModel, () =>
         risuChatParser(value, {
           chara: ctx.getScriptingCharacter(),
           chatTarget: ctx.state.chatTarget,

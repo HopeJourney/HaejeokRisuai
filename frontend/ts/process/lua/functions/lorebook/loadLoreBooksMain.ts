@@ -1,4 +1,5 @@
 import { getLogger } from "@logtape/logtape";
+import { withAxModel } from "@risuai/cbs";
 import { createPresetSettings } from "@risuai/protocol/domain/presetSchema.ts";
 import type { ISqlStorage } from "@risuai/storage-core/sqlStorage";
 import { getSqlStorage } from "src/ts/storage/sql/sqlStorageFactory";
@@ -55,12 +56,18 @@ function buildLoreCandidates(
   character: Exclude<ResolvedScriptingCharacter, { type: "group" }>,
   ctx: ScriptingApiContext,
 ): LoreCandidate[] {
+  const sandboxOwnerSubModel = ctx.state.sandboxOwnerModuleId
+    ? ctx.state.preloadedModuleSubModels?.get(ctx.state.sandboxOwnerModuleId)
+    : undefined;
+  const axModel = sandboxOwnerSubModel ?? ctx.state.subModel;
   const candidates: LoreCandidate[] = [];
   for (const book of books) {
-    const parsed = risuChatParser(book.prompt, {
-      chara: character,
-      chatTarget: ctx.state.chatTarget,
-    }).trim();
+    const parsed = withAxModel(axModel, () =>
+      risuChatParser(book.prompt, {
+        chara: character,
+        chatTarget: ctx.state.chatTarget,
+      }),
+    ).trim();
     if (parsed.length === 0) continue;
     candidates.push({
       parsed,
