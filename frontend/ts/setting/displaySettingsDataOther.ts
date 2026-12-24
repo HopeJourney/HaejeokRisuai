@@ -10,6 +10,7 @@ import { changeFullscreen } from "../util/util";
 import { updateTextThemeAndCSS } from "../gui/colorscheme";
 import { isCapacitorAndroid } from "../core/platform";
 import { syncMobileGUI } from "../core/stores.svelte";
+import { risuHelperBridge } from "../risuHelper/state.svelte";
 
 export const displayOtherSettingsItems: SettingItem[] = [
   {
@@ -444,6 +445,16 @@ export const displayOtherSettingsItems: SettingItem[] = [
     type: "custom",
     componentId: "NotificationToggle",
     keywords: ["notification"],
+  },
+  {
+    id: "display.enableRisuHelper",
+    type: "check",
+    labelKey: "enableRisuHelper",
+    bindKey: "enableRisuHelper",
+    onChange: (val) => {
+      if (!val) risuHelperBridge.open = false;
+    },
+    keywords: ["risuhelper", "helper", "assistant", "dock", "리스헬퍼", "어시스턴트", "도킹"],
   },
   {
     id: "display.resizeTextarea",

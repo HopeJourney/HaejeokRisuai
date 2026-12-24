@@ -518,6 +518,7 @@ export interface DatabaseSettings extends PresetSettings {
   localBackupWriterBufferKiB?: number;
   localBackupProgressUpdateMs?: number;
   resizeTextarea?: boolean;
+  enableRisuHelper?: boolean;
 }
 
 /** CharacterStore-owned aggregate data. */

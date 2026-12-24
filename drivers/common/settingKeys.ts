@@ -26,7 +26,7 @@ const SETTING_KEYS = [
   "doNotChangeSeperateModels", "dynamicAssets", "dynamicAssetsEditDisplay", "dynamicModelRegistry", "dynamicOutput", "echoDelay",
   "echoMessage", "elevenLabKey", "emotionProcesser", "emotionPrompt", "emotionPrompt2", "enableBlockPartialEdit",
   "enableBookmark", "enableCustomFlags", "enableDevTools", "enableDragPartialEdit", "enableModuleSubModel", "enableRemoteSaving",
-  "enableRisuaiProTools", "enableScrollToActiveChar", "enabledModules", "epEnabled", "extractJson", "falLora",
+  "enableRisuHelper", "enableRisuaiProTools", "enableScrollToActiveChar", "enabledModules", "epEnabled", "extractJson", "falLora",
   "falLoraName", "falLoraScale", "falModel", "falToken", "fallbackModels", "fallbackWhenBlankResponse",
   "fishSpeechKey", "fixedChatTextarea", "fixedChatTextareaBottomCover", "font", "forceProxyAsOpenAI", "forceReplaceUrl",
   "formatingOrder", "formatversion", "frequencyPenalty", "fullResolutionImageCacheEntries", "fullScreen", "geminiStream",

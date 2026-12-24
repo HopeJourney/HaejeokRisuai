@@ -71,6 +71,7 @@ const runtimeScalarDefaults = {
   moveInsteadOfCopyOnCMPConvert: defaultBoolean(false),
   skipSavingAssetsOnWebSync: defaultBoolean(true),
   resizeTextarea: defaultBoolean(false),
+  enableRisuHelper: defaultBoolean(true),
   characterFavorites: defaultStringArray(),
   characterHidden: defaultStringArray(),
 };
@@ -171,6 +172,7 @@ const runtimeScalarKeys = [
   "moveInsteadOfCopyOnCMPConvert",
   "skipSavingAssetsOnWebSync",
   "resizeTextarea",
+  "enableRisuHelper",
   "characterFavorites",
   "characterHidden",
 ] as const;

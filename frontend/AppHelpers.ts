@@ -23,6 +23,7 @@ import {
 } from "./ts/core/stores.svelte";
 import { mobileSettingsReturnChar } from "./ts/character/stores.svelte";
 import { nativeAppControl } from "./ts/android/nativeAppControl";
+import { risuHelperBridge } from "./ts/risuHelper/state.svelte";
 import { getSqlStorage } from "./ts/storage/sql/sqlStorageFactory";
 import {
   RISU_APP_INTERNAL_DRAG_TYPE,
@@ -205,6 +206,10 @@ function dismissModalState(): boolean {
   }
   if (assetManagerModalStore.open) {
     assetManagerModalStore.open = false;
+    return true;
+  }
+  if (risuHelperBridge.open) {
+    risuHelperBridge.open = false;
     return true;
   }
   if (customSideBarConfigDialogStore.open) {
