@@ -1662,5 +1662,9 @@
   "contextUsageMemory": "长期记忆",
   "contextUsageChat": "聊天",
   "contextUsageRemaining": "剩余容量",
-  "contextUsageRefresh": "刷新上下文使用量"
+  "contextUsageRefresh": "刷新上下文使用量",
+  "mcp": "MCP",
+  "importMcp": "导入 MCP",
+  "noMcps": "未安装 MCP 服务器",
+  "chatMcpInfo": "为此聊天或角色启用或禁用 MCP 服务器。"
 }

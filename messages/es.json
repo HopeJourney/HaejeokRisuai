@@ -1619,5 +1619,9 @@
   "contextUsageMemory": "Memoria a largo plazo",
   "contextUsageChat": "Chat",
   "contextUsageRemaining": "Restante",
-  "contextUsageRefresh": "Actualizar uso de contexto"
+  "contextUsageRefresh": "Actualizar uso de contexto",
+  "mcp": "MCP",
+  "importMcp": "Importar MCP",
+  "noMcps": "No hay servidores MCP instalados",
+  "chatMcpInfo": "Activa o desactiva servidores MCP para este chat o personaje."
 }

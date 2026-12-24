@@ -14,6 +14,8 @@ import {
   getLuaFactory,
 } from "./engine";
 import { createScriptingApiContext, loadChatFields } from "./helpers";
+import { getModules, getModuleLorebooksWithSource } from "../modules/modules";
+import { resolveModuleOverrideIds } from "./functions/lorebook/getLoreBooksMain";
 import { luaCodeWrapper } from "./wrapper";
 import { registerScriptingApis } from "./functions";
 import type {
@@ -143,6 +145,35 @@ export async function prepareExecutionState(
   engineState.sandboxGroupId = arg.sandboxGroupId;
   engineState.sandboxInstanceId = arg.sandboxInstanceId;
   engineState.sandboxModuleIds = arg.sandboxModuleIds;
+  const moduleLoreSources =
+    char && char.type !== "group"
+      ? await getModuleLorebooksWithSource(
+          char,
+          resolveModuleOverrideIds(engineState),
+          chat,
+        )
+      : [];
+  engineState.preloadedModuleLoreSources = moduleLoreSources;
+  const moduleSubModels = new Map<string, string>();
+  if (char && char.type !== "group" && moduleLoreSources.length > 0) {
+    const enableModuleSubModel = await execution.sql.setting.get(
+      "enableModuleSubModel",
+    );
+    if (enableModuleSubModel) {
+      const moduleIdSet = new Set<string>();
+      for (const entry of moduleLoreSources) {
+        if (entry.sourceModuleId) moduleIdSet.add(entry.sourceModuleId);
+      }
+      const moduleIds = [...moduleIdSet];
+      if (moduleIds.length > 0) {
+        const modules = await getModules(char, moduleIds, chat);
+        for (const mod of modules) {
+          if (mod.subModel) moduleSubModels.set(mod.id, mod.subModel);
+        }
+      }
+    }
+  }
+  engineState.preloadedModuleSubModels = moduleSubModels;
 }
 
 /**

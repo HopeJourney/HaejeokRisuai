@@ -1620,5 +1620,9 @@
   "contextUsageMemory": "Ký ức dài hạn",
   "contextUsageChat": "Trò chuyện",
   "contextUsageRemaining": "Còn lại",
-  "contextUsageRefresh": "Làm mới mức dùng ngữ cảnh"
+  "contextUsageRefresh": "Làm mới mức dùng ngữ cảnh",
+  "mcp": "MCP",
+  "importMcp": "Nhập MCP",
+  "noMcps": "Chưa cài đặt máy chủ MCP nào",
+  "chatMcpInfo": "Bật hoặc tắt máy chủ MCP cho cuộc trò chuyện hoặc nhân vật này."
 }

@@ -1,7 +1,6 @@
 import { getLogger } from "@logtape/logtape";
 import { withAxModel } from "@risuai/cbs";
 import type { loreBook } from "@risuai/protocol/domain/database.ts";
-import { getModules, getModuleLorebooksWithSource } from "../../../modules/modules";
 import { risuChatParser } from "../../../../parser/parser.svelte";
 import type {
   ResolvedScriptingCharacter,
@@ -24,7 +23,7 @@ type LoreSource = {
  * @param state - Current scripting state. 현재 스크립팅 상태.
  * @returns Module IDs to include, or undefined for default modules. 포함할 모듈 ID 기본 모듈인 경우 undefined.
  */
-function resolveModuleOverrideIds(
+export function resolveModuleOverrideIds(
   state: ScriptingEngineState,
 ): string[] | undefined {
   if (state.sandboxModuleIds?.length) return state.sandboxModuleIds;
@@ -70,36 +69,20 @@ function buildLoreSources(
  * @param ctx - Scripting API context. 스크립팅 API 컨텍스트.
  * @returns Matching lore entries with parsed content. 파싱된 내용이 있는 일치 로어 항목.
  */
-async function findMatchingLore(
+function findMatchingLore(
   sources: LoreSource[],
   search: string,
   character: Exclude<ResolvedScriptingCharacter, { type: "group" }>,
   ctx: ScriptingApiContext,
 ) {
-  const matched = sources.filter(({ lorebook }) => lorebook.comment === search);
-  const moduleIdSet = new Set<string>();
-  for (const entry of matched) {
-    if (entry.sourceModuleId) moduleIdSet.add(entry.sourceModuleId);
-  }
-  const moduleIds = [...moduleIdSet];
-  const moduleSubModels = new Map<string, string>();
-  if (moduleIds.length > 0) {
-    const modules = await getModules(
-      ctx.getScriptingRequestCharacter(),
-      moduleIds,
-      ctx.state.chat,
-    );
-    for (const mod of modules) {
-      if (mod.subModel) moduleSubModels.set(mod.id, mod.subModel);
-    }
-  }
-
+  const moduleSubModels = ctx.state.preloadedModuleSubModels;
   const found: Array<
     loreBook & { sourceModuleId: string | undefined; content: string }
   > = [];
-  for (const { lorebook, sourceModuleId } of matched) {
+  for (const { lorebook, sourceModuleId } of sources) {
+    if (lorebook.comment !== search) continue;
     const axModel =
-      (sourceModuleId ? moduleSubModels.get(sourceModuleId) : undefined) ??
+      (sourceModuleId ? moduleSubModels?.get(sourceModuleId) : undefined) ??
       ctx.state.subModel;
     found.push({
       ...lorebook,
@@ -136,7 +119,7 @@ export const getLoreBooksMainApi: ScriptingApiDefinition = {
    * 주어진 스크립팅 컨텍스트에 바인딩된 `getLoreBooksMain` 핸들러를 생성함.
    */
   create: (ctx) => {
-    return async (id: string, search: string) => {
+    return (id: string, search: string) => {
       logger.debug("getLoreBooksMain called: search={search}", {
         search,
         mode: ctx.mode,
@@ -146,17 +129,13 @@ export const getLoreBooksMainApi: ScriptingApiDefinition = {
         return JSON.stringify([]);
       }
 
-      const moduleLoreSources = await getModuleLorebooksWithSource(
-        selectedChar,
-        resolveModuleOverrideIds(ctx.state),
-        ctx.state.chat,
-      );
+      const moduleLoreSources = ctx.state.preloadedModuleLoreSources ?? [];
       const loreSources = buildLoreSources(
         ctx.state.chat,
         selectedChar,
         moduleLoreSources,
       );
-      const found = await findMatchingLore(loreSources, search, selectedChar, ctx);
+      const found = findMatchingLore(loreSources, search, selectedChar, ctx);
       return JSON.stringify(found);
     };
   },

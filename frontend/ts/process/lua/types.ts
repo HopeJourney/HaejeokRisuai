@@ -2,6 +2,7 @@ import type { AuthorNote } from "@risuai/protocol/domain/authorNote.ts";
 import type { CharacterFields } from "@risuai/protocol/domain/character.ts";
 import type { ChatFields } from "@risuai/protocol/domain/chat.ts";
 import type {
+  loreBook,
   Message,
   triggerscript,
 } from "@risuai/protocol/domain/database.ts";
@@ -47,6 +48,11 @@ export interface ScriptingEngineState {
   sandboxGroupId?: string;
   sandboxInstanceId?: string;
   sandboxModuleIds?: string[];
+  preloadedModuleLoreSources?: Array<{
+    lorebook: loreBook;
+    sourceModuleId: string | undefined;
+  }>;
+  preloadedModuleSubModels?: Map<string, string>;
 }
 
 export interface RunScriptedArg {
@@ -66,6 +72,11 @@ export interface RunScriptedArg {
   sandboxGroupId?: string;
   sandboxInstanceId?: string;
   sandboxModuleIds?: string[];
+  preloadedModuleLoreSources?: Array<{
+    lorebook: loreBook;
+    sourceModuleId: string | undefined;
+  }>;
+  preloadedModuleSubModels?: Map<string, string>;
 }
 
 export type LuaApiFunction = (...args: never[]) => unknown;

@@ -2628,5 +2628,9 @@
   "contextUsageMemory": "Long-term Memory",
   "contextUsageChat": "Chat",
   "contextUsageRemaining": "Remaining",
-  "contextUsageRefresh": "Refresh context usage"
+  "contextUsageRefresh": "Refresh context usage",
+  "mcp": "MCP",
+  "importMcp": "Import MCP",
+  "noMcps": "No MCP servers installed",
+  "chatMcpInfo": "Enable or disable MCP servers for this chat or character."
 }
