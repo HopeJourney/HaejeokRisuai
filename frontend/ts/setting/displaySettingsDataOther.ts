@@ -374,12 +374,16 @@ export const displayOtherSettingsItems: SettingItem[] = [
     id: "display.leadingDoubleQuote",
     type: "text",
     labelKey: "leadingDoubleQuote",
+    bindKey: "customQuotesData",
     condition: (ctx) => !!ctx.db.customQuotes,
     getValue: ({ db }) => db.customQuotesData?.[0] ?? "",
     setValue: ({ db }, value: unknown) => {
       if (typeof value !== "string") return;
-      db.customQuotesData ??= ['"', '"', "'", "'"];
-      db.customQuotesData[0] = value;
+      const next: [string, string, string, string] = [
+        ...(db.customQuotesData ?? ['"', '"', "'", "'"]),
+      ];
+      next[0] = value;
+      db.customQuotesData = next;
     },
     keywords: ["quote", "double", "leading"],
   },
@@ -387,12 +391,16 @@ export const displayOtherSettingsItems: SettingItem[] = [
     id: "display.trailingDoubleQuote",
     type: "text",
     labelKey: "trailingDoubleQuote",
+    bindKey: "customQuotesData",
     condition: (ctx) => !!ctx.db.customQuotes,
     getValue: ({ db }) => db.customQuotesData?.[1] ?? "",
     setValue: ({ db }, value: unknown) => {
       if (typeof value !== "string") return;
-      db.customQuotesData ??= ['"', '"', "'", "'"];
-      db.customQuotesData[1] = value;
+      const next: [string, string, string, string] = [
+        ...(db.customQuotesData ?? ['"', '"', "'", "'"]),
+      ];
+      next[1] = value;
+      db.customQuotesData = next;
     },
     keywords: ["quote", "double", "trailing"],
   },
@@ -400,12 +408,16 @@ export const displayOtherSettingsItems: SettingItem[] = [
     id: "display.leadingSingleQuote",
     type: "text",
     labelKey: "leadingSingleQuote",
+    bindKey: "customQuotesData",
     condition: (ctx) => !!ctx.db.customQuotes,
     getValue: ({ db }) => db.customQuotesData?.[2] ?? "",
     setValue: ({ db }, value: unknown) => {
       if (typeof value !== "string") return;
-      db.customQuotesData ??= ['"', '"', "'", "'"];
-      db.customQuotesData[2] = value;
+      const next: [string, string, string, string] = [
+        ...(db.customQuotesData ?? ['"', '"', "'", "'"]),
+      ];
+      next[2] = value;
+      db.customQuotesData = next;
     },
     keywords: ["quote", "single", "leading"],
   },
@@ -413,12 +425,16 @@ export const displayOtherSettingsItems: SettingItem[] = [
     id: "display.trailingSingleQuote",
     type: "text",
     labelKey: "trailingSingleQuote",
+    bindKey: "customQuotesData",
     condition: (ctx) => !!ctx.db.customQuotes,
     getValue: ({ db }) => db.customQuotesData?.[3] ?? "",
     setValue: ({ db }, value: unknown) => {
       if (typeof value !== "string") return;
-      db.customQuotesData ??= ['"', '"', "'", "'"];
-      db.customQuotesData[3] = value;
+      const next: [string, string, string, string] = [
+        ...(db.customQuotesData ?? ['"', '"', "'", "'"]),
+      ];
+      next[3] = value;
+      db.customQuotesData = next;
     },
     keywords: ["quote", "single", "trailing"],
   },
