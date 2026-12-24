@@ -931,9 +931,13 @@ function buildChannelApis(context: ApiBuilderContext) {
   };
 }
 
-const makeRisuaiAPIV3 = (iframe: HTMLIFrameElement, plugin: PluginMetadata) => {
+const makeRisuaiAPIV3 = (
+  iframe: HTMLIFrameElement,
+  plugin: PluginMetadata,
+  initialScriptHash?: Promise<string>,
+) => {
   const services = createPluginServices();
-  let scriptHash: Promise<string> | undefined;
+  let scriptHash: Promise<string> | undefined = initialScriptHash;
   const getPluginScriptHash = () =>
     (scriptHash ??= loadPluginScript(plugin.id).then(({ script }) =>
       createPluginScriptHashGetter(script, hasher)(),
@@ -1041,6 +1045,7 @@ export async function executePluginV3(plugin: PluginMetadata) {
   }
 
   const script = (await loadPluginScript(plugin.id)).script;
+  const initialScriptHash = createPluginScriptHashGetter(script, hasher)();
   const iframe = document.createElement("iframe");
   iframe.style.display = "none";
   const loaded = new Promise<void>((resolve) => {
@@ -1054,7 +1059,9 @@ export async function executePluginV3(plugin: PluginMetadata) {
       { once: true },
     );
   });
-  const host = new SandboxHost(makeRisuaiAPIV3(iframe, plugin));
+  const host = new SandboxHost(
+    makeRisuaiAPIV3(iframe, plugin, initialScriptHash),
+  );
   v3PluginInstances.push({
     name: plugin.name,
     host,

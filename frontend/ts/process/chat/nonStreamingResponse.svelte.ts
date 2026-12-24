@@ -257,8 +257,6 @@ export async function processNonStreamingResponse(
     consumed.outputMessageId,
   );
   if (listenerChatId) {
-    // Plugin output listeners rewrite messages in place; the generation only
-    // commits its own last two messages afterwards.
     await commitTriggeredMessages(
       listenerChatId,
       messageSnapshot,
@@ -269,6 +267,7 @@ export async function processNonStreamingResponse(
   }
   return {
     ok: true as const,
+    outputMessageId: consumed.outputMessageId,
     result: consumed.result,
     emoChanged: consumed.emoChanged,
     resendChat: triggered.resendChat,
