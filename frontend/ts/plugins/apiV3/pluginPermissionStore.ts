@@ -14,6 +14,7 @@ export type PluginPermissionState = "ask" | "allow" | "deny";
 export const pluginPermissionList: readonly PluginPermission[] = [
   "fetchLogs",
   "db",
+  "dbWrite",
   "mainDom",
   "replacer",
   "provider",
@@ -47,6 +48,7 @@ export async function getStoredPluginPermissions(
   const result: Record<PluginPermission, PluginPermissionState> = {
     fetchLogs: "ask",
     db: "ask",
+    dbWrite: "ask",
     mainDom: "ask",
     replacer: "ask",
     provider: "ask",

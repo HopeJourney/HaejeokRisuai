@@ -26,6 +26,7 @@
   const permissionLabels: Record<PluginPermission, string> = {
     fetchLogs: "요청 로그 조회 (fetchLogs)",
     db: "전체 데이터베이스 읽기 (db)",
+    dbWrite: "데이터베이스 쓰기 (dbWrite)",
     mainDom: "메인 DOM 접근 (mainDom)",
     replacer: "채팅/프롬프트 치환 (replacer)",
     provider: "AI 프로바이더 등록 (provider)",
