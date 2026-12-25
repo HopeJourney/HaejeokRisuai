@@ -77,4 +77,5 @@
 <TextAreaInput
     bind:value={getLocalValue, setLocalValue}
     placeholder={item.options?.placeholder}
+    popupLanguage={item.options?.popupLanguage}
 />
