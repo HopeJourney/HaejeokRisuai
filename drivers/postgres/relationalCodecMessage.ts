@@ -87,6 +87,8 @@ const rawStageTimingSchema = z.looseObject({
   stage4: z.unknown().optional(),
 });
 
+const GENERATION_CONTEXT_BREAKDOWN_ATTR = "generationInfo.contextBreakdown";
+
 const rawGenerationInfoSchema = z.looseObject({
   model: z.unknown().optional(),
   generationId: z.unknown().optional(),
@@ -94,6 +96,7 @@ const rawGenerationInfoSchema = z.looseObject({
   outputTokens: z.unknown().optional(),
   maxContext: z.unknown().optional(),
   stageTiming: z.unknown().optional(),
+  contextBreakdown: z.unknown().optional(),
 });
 
 const storedMessageRowSchema = z.looseObject({
@@ -188,6 +191,12 @@ function generationRow(
   const parsed = rawGenerationInfoSchema.safeParse(generation);
   if (!parsed.success) return null;
   const info = parsed.data;
+  if (info.contextBreakdown !== undefined) {
+    attributes.push({
+      key: GENERATION_CONTEXT_BREAKDOWN_ATTR,
+      value: jsonColumn(info.contextBreakdown),
+    });
+  }
   const timingParsed = rawStageTimingSchema.safeParse(info.stageTiming);
   const timing = timingParsed.success ? timingParsed.data : null;
   return {
@@ -324,8 +333,8 @@ const STAGE_COLUMNS = [
 function applyGenerationInfo(
   message: JsonObject,
   generation: StoredGenerationRow | null | undefined,
-): void {
-  if (!generation) return;
+): JsonObject | null {
+  if (!generation) return null;
   const info: JsonObject = {};
   for (const [column, property] of GENERATION_COLUMNS) {
     const value = generation[column];
@@ -338,6 +347,7 @@ function applyGenerationInfo(
   }
   if (Object.keys(timing).length) info.stageTiming = timing;
   message.generationInfo = info;
+  return info;
 }
 
 function applyPromptInfo(
@@ -381,7 +391,7 @@ export function rebuildMessage(
   };
   applySimpleColumns(message, parsedRow);
   applyDisabledScope(message, parsedRow);
-  applyGenerationInfo(message, parsedRelated.generation);
+  const generationInfo = applyGenerationInfo(message, parsedRelated.generation);
   applyPromptInfo(
     message,
     parsedRelated.promptInfo,
@@ -389,6 +399,15 @@ export function rebuildMessage(
     parsedRelated.promptItems,
   );
   applyAttributes(message, parsedRelated.attributes);
+  const breakdown = message[GENERATION_CONTEXT_BREAKDOWN_ATTR];
+  if (breakdown !== undefined) {
+    delete message[GENERATION_CONTEXT_BREAKDOWN_ATTR];
+    if (generationInfo) {
+      generationInfo.contextBreakdown = breakdown;
+    } else {
+      message.generationInfo = { contextBreakdown: breakdown };
+    }
+  }
   message.chatId = jsonValue(parsedRow.id);
   return message;
 }
