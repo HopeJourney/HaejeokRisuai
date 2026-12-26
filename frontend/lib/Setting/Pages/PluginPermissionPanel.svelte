@@ -32,6 +32,7 @@
     provider: "AI 프로바이더 등록 (provider)",
     sendChat: "채팅 자동 전송 (sendChat)",
     inlay: "인레이 에셋 접근 (inlay)",
+    embedding: "임베딩 유사도 검색 (embedding)",
   };
 
   const stateLabels: Record<PluginPermissionState, string> = {

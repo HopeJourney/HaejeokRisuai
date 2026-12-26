@@ -20,6 +20,7 @@ export const pluginPermissionList: readonly PluginPermission[] = [
   "provider",
   "sendChat",
   "inlay",
+  "embedding",
 ];
 
 export const permissionSessionCache = new PluginPermissionSessionCache();
@@ -54,6 +55,7 @@ export async function getStoredPluginPermissions(
     provider: "ask",
     sendChat: "ask",
     inlay: "ask",
+    embedding: "ask",
   };
   await Promise.all(
     pluginPermissionList.map(async (permission) => {
