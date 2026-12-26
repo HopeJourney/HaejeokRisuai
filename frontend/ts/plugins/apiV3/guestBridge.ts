@@ -117,7 +117,6 @@ await (async function() {
         let activeStreams = 0;
         if (!obj || typeof obj !== 'object') return { result: obj, ports, cleanups };
 
-        let activeStreams = 0;
         function replace(val) {
             if (!(val instanceof ReadableStream)) return val;
 
