@@ -44,6 +44,7 @@ async function tryRefreshToken(client: MCPClient): Promise<boolean> {
   const refreshTokenData = await getRefreshToken();
   const tokenResponse = await fetchNative(refreshTokenData.tokenUrl, {
     method: "POST",
+    logFetch: false,
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
     },
@@ -93,6 +94,7 @@ async function registerClient(
 ): Promise<{ clientId: string; clientSecret: string }> {
   const registerResponse = await fetchNative(registrationEndpoint, {
     method: "POST",
+    logFetch: false,
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json",
@@ -153,6 +155,7 @@ async function requestAuthorizationCode(expectedState: string): Promise<string> 
     "https://account.sionyw.com/oauthhelper/api",
     {
       method: "POST",
+      logFetch: false,
       body: JSON.stringify({
         code: code,
       }),
@@ -198,6 +201,7 @@ async function exchangeAuthorizationCode(
   const code = await requestAuthorizationCode(state);
   const tokenResponse = await fetchNative(discoveryURLS.token_endpoint, {
     method: "POST",
+    logFetch: false,
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
     },
