@@ -18,10 +18,6 @@ import {
 import { fetchNative } from "../core/globalApi.svelte";
 import { customV3ProviderMetaStore } from "../plugins/apiV3/providerStore";
 import { LLMModels, LLMModelsMap } from "./modelCatalog";
-import {
-  getCachedCustomModels,
-  updateCustomModelsCache,
-} from "./customModelsCache.svelte";
 
 // Re-export catalog and types for backwards compatibility
 export { LLMModels };
@@ -354,7 +350,6 @@ export async function getModelInfoAsync(
     sql.setting.get("customModels"),
     readActivePresetFlagContext(sql),
   ]);
-  updateCustomModelsCache(customModels);
   return getModelInfo(id, { customModels, preset });
 }
 
@@ -480,7 +475,7 @@ function findXCusttomModelInfo(
   id: string,
   context?: ModelInfoContext,
 ): LLMModel | undefined {
-  const customModels = context?.customModels ?? getCachedCustomModels();
+  const customModels = context?.customModels ?? [];
   const found = customModels.find((model) => model.id === id);
   if (!found) return undefined;
   return {
