@@ -1,5 +1,6 @@
 import { getLogger } from "@logtape/logtape";
 import { z } from "zod";
+import type { Message } from "@risuai/protocol/domain/database.ts";
 import type { ScriptingApiDefinition } from "../../types";
 
 const logger = getLogger(["haejeok", "lua", "chat"]);
@@ -8,7 +9,8 @@ const fullChatItemSchema = z.object({
   role: z
     .string()
     .transform((role): "user" | "char" => (role === "user" ? "user" : "char")),
-  data: z.string(),
+  data: z.string().optional(),
+  chatId: z.string().optional(),
 });
 
 const fullChatSchema = z.union([
@@ -16,7 +18,10 @@ const fullChatSchema = z.union([
   z
     .record(z.string(), z.unknown())
     .refine((obj) => Object.keys(obj).length === 0)
-    .transform((): Array<{ role: "user" | "char"; data: string }> => []),
+    .transform(
+      (): Array<{ role: "user" | "char"; data?: string; chatId?: string }> =>
+        [],
+    ),
 ]);
 
 /**
@@ -49,14 +54,26 @@ export const setFullChatMainApi: ScriptingApiDefinition = {
       }
 
       const realValue = fullChatSchema.parse(JSON.parse(value));
-      const previousMessages = ctx.state.chat.message;
+      const byChatId = new Map<string, Message>();
+      for (const message of ctx.state.chat.message) {
+        if (message.chatId) {
+          byChatId.set(message.chatId, message);
+        }
+      }
 
-      ctx.state.chat.message = realValue.map((v, index) => {
-        const previous = previousMessages.at(index);
+      ctx.state.chat.message = realValue.map((v) => {
+        const existing = v.chatId ? byChatId.get(v.chatId) : undefined;
+        if (existing && v.chatId) {
+          byChatId.delete(v.chatId);
+          return {
+            ...existing,
+            role: v.role,
+            data: v.data ?? "",
+          };
+        }
         return {
-          ...(previous ?? {}),
           role: v.role,
-          data: v.data,
+          data: v.data ?? "",
         };
       });
       ctx.state.messagesMutated = true;

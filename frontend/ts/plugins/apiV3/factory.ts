@@ -527,11 +527,13 @@ export class SandboxHost {
     response: ResponseMessage,
     transferables: Transferable[],
     streamCleanups: (() => void)[],
+    onPostFailed?: () => void,
   ): void {
     try {
       this.iframe.contentWindow?.postMessage(response, "*", transferables);
     } catch (error) {
       this.rollbackStreamCleanups(streamCleanups);
+      onPostFailed?.();
       try {
         this.iframe.contentWindow?.postMessage(
           {
@@ -558,10 +560,9 @@ export class SandboxHost {
     const usedAbortIds: string[] = [];
     let transferables: Transferable[] = [];
     let streamCleanups: (() => void)[] = [];
-    const cleanupAbortControllers = () => {
+    const releaseAbortControllers = () => {
       for (const id of usedAbortIds) this.abortControllers.delete(id);
     };
-    let hasDeferredStreamCleanup = false;
     try {
       const snapshotHit = await tryResolveSnapshotHit(data);
       if (snapshotHit) {
@@ -587,23 +588,28 @@ export class SandboxHost {
         const stream = replaceStreamsWithPorts(
           response.result,
           this.activeStreamCleanups,
-          cleanupAbortControllers,
+          releaseAbortControllers,
         );
         response.result = stream.result;
         streamCleanups = stream.cleanups;
-        hasDeferredStreamCleanup = stream.ports.length > 0;
         transferables = collectTransferables(response, stream.ports);
       }
     } catch (error) {
       this.rollbackStreamCleanups(streamCleanups);
+      releaseAbortControllers();
       delete response.result;
       response.error = describeError(error, "Host execution error");
-    } finally {
-      if (!hasDeferredStreamCleanup) {
-        cleanupAbortControllers();
-      }
     }
-    this.postCallResponse(data, response, transferables, streamCleanups);
+    if (streamCleanups.length === 0) {
+      releaseAbortControllers();
+    }
+    this.postCallResponse(
+      data,
+      response,
+      transferables,
+      streamCleanups,
+      releaseAbortControllers,
+    );
   }
 
   private async dispatchMessage(event: MessageEvent): Promise<void> {

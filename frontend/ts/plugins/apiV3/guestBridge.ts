@@ -117,6 +117,7 @@ await (async function() {
         let activeStreams = 0;
         if (!obj || typeof obj !== 'object') return { result: obj, ports, cleanups };
 
+        let activeStreams = 0;
         function replace(val) {
             if (!(val instanceof ReadableStream)) return val;
 
@@ -430,12 +431,11 @@ await (async function() {
                 streamCleanups = [];
             };
 
-            const cleanupAbortControllers = () => {
+            const releaseAbortControllers = () => {
                 for (const id of usedAbortIds) {
                     abortControllers.delete(id);
                 }
             };
-            let hasDeferredStreamCleanup = false;
             try {
                 if (!fn) throw new Error("Callback not found or released");
                 const deserializedArgs = (data.args || []).map(function(a) {
@@ -453,23 +453,24 @@ await (async function() {
                 });
                 const result = await fn(...deserializedArgs);
                 response.result = result;
-                const { result: streamResult, ports: streamPorts, cleanups } = replaceStreamsWithPorts(response.result, cleanupAbortControllers);
+                const { result: streamResult, ports: streamPorts, cleanups } = replaceStreamsWithPorts(response.result, releaseAbortControllers);
                 response.result = streamResult;
                 streamCleanups = cleanups;
-                hasDeferredStreamCleanup = streamPorts.length > 0;
                 transferables = collectTransferables(response, streamPorts);
             } catch (e) {
                 rollbackStreams();
+                releaseAbortControllers();
                 delete response.result;
                 response.error = (e && e.message) || String(e || "Guest callback error");
             }
-            if (!hasDeferredStreamCleanup) {
-                cleanupAbortControllers();
+            if (streamCleanups.length === 0) {
+                releaseAbortControllers();
             }
             try {
                 send(response, transferables);
             } catch (e) {
                 rollbackStreams();
+                releaseAbortControllers();
                 try {
                     send({
                         type: 'CALLBACK_RETURN',
