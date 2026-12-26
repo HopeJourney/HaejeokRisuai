@@ -33,6 +33,7 @@ import { SandboxHost } from "./factory";
 import {
   createPluginScriptHashGetter,
   getPluginPermissionKey,
+  runWithPluginPermission,
   type PluginPermission,
 } from "./pluginPermissionCache";
 import {
@@ -322,6 +323,7 @@ function parsePluginPermission(permission: string): PluginPermission | null {
   switch (permission) {
     case "fetchLogs":
     case "db":
+    case "dbWrite":
     case "mainDom":
     case "replacer":
     case "provider":
@@ -371,6 +373,31 @@ type ApiBuilderContext = {
 };
 
 /**
+ * Wraps a database-mutating API call with a periodic `dbWrite` permission check.
+ * 데이터베이스를 수정하는 API 호출을 주기적 `dbWrite` 권한 검사로 감쌈.
+ *
+ * @param getPermission - Permission requester for the current plugin.
+ * @param write - Database write function to execute when permitted.
+ * @returns Wrapped function that skips the write when permission is denied.
+ * @param getPermission - 현재 플러그인의 권한 요청기.
+ * @param write - 권한이 허용되었을 때 실행할 데이터베이스 쓰기 함수.
+ * @returns 권한이 거부되면 쓰기를 건너뛰는 래핑 함수.
+ */
+function withDbWrite<A extends unknown[]>(
+  getPermission: PermissionRequester,
+  write: (...args: A) => unknown,
+): (...args: A) => Promise<void> {
+  return (...args: A) =>
+    runWithPluginPermission(
+      () => getPermission("dbWrite", "periodically"),
+      async () => {
+        await write(...args);
+      },
+      undefined,
+    );
+}
+
+/**
  * Builds the fetch and legacy character accessors for the plugin API.
  * 플러그인 API의 fetch와 레거시 캐릭터 접근자를 만듦.
  *
@@ -383,7 +410,7 @@ function buildFetchApis(
   context: ApiBuilderContext,
   activeProviderChatIds: string[],
 ) {
-  const { services } = context;
+  const { services, getPermission } = context;
   const resolveActiveChatId = (existing?: string): string | undefined =>
     existing ?? activeProviderChatIds.at(-1);
   return {
@@ -414,12 +441,7 @@ function buildFetchApis(
       );
     },
     getChar: services.getChar,
-    setChar: async (...args: Parameters<typeof services.setChar>) => {
-      if (!(await context.getPermission("dbWrite"))) {
-        throw new Error("Permission denied to write database.");
-      }
-      return services.setChar(...args);
-    },
+    setChar: withDbWrite(getPermission, services.setChar),
   };
 }
 
@@ -487,20 +509,8 @@ function buildHookApis(context: ApiBuilderContext) {
 function buildDataApis(context: ApiBuilderContext) {
   const { services, getPermission } = context;
   return {
-    setDatabaseLite: async (
-      ...args: Parameters<typeof services.setDatabaseLite>
-    ) => {
-      if (!(await getPermission("dbWrite"))) {
-        throw new Error("Permission denied to write database.");
-      }
-      return services.setDatabaseLite(...args);
-    },
-    setDatabase: async (...args: Parameters<typeof services.setDatabase>) => {
-      if (!(await getPermission("dbWrite"))) {
-        throw new Error("Permission denied to write database.");
-      }
-      return services.setDatabase(...args);
-    },
+    setDatabaseLite: withDbWrite(getPermission, services.setDatabaseLite),
+    setDatabase: withDbWrite(getPermission, services.setDatabase),
     loadPlugins: (...args: Parameters<typeof services.loadPlugins>) => {
       logger.debug("loadPlugins called");
       return services.loadPlugins(...args);
@@ -559,13 +569,13 @@ function buildCharacterApis(context: ApiBuilderContext) {
       return pluginChat.sendChat(message);
     },
     getCharacterFromIndex: loadPluginCharacter,
-    setCharacterToIndex: savePluginCharacter,
+    setCharacterToIndex: withDbWrite(getPermission, savePluginCharacter),
     getChatFromIndex: loadPluginChat,
-    setChatToIndex: savePluginChat,
+    setChatToIndex: withDbWrite(getPermission, savePluginChat),
     getCurrentCharacterIndex,
     getCurrentChatIndex,
     getCharacter: services.getChar,
-    setCharacter: services.setChar,
+    setCharacter: withDbWrite(getPermission, services.setChar),
   };
 }
 
