@@ -65,6 +65,8 @@ export interface MessageGenerationInfo {
   outputTokens?: number;
   maxContext?: number;
   contextBreakdown?: ContextTokenBreakdown;
+  stopReason?: string;
+  truncated?: boolean;
   stageTiming?: {
     stage1?: number;
     stage2?: number;

@@ -148,6 +148,7 @@ const openAIResponseChoiceSchema = z.object({
   text: nullishString(),
   message: nullishOpt(openAIResponseMessageSchema),
   reasoning_content: z.string().nullable().optional(),
+  finish_reason: z.string().nullable().optional(),
 });
 
 export const openAIChatCompletionResponseSchema = z.object({
@@ -191,6 +192,7 @@ const openAIStreamToolCallDeltaSchema = z.object({
 const openAIStreamChoiceSchema = z.object({
   index: nullishNumber(),
   text: nullishString(),
+  finish_reason: z.string().nullable().optional(),
   delta: nullishOpt(
     z.object({
       content: nullishString(),

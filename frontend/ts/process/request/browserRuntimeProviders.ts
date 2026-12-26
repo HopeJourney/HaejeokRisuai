@@ -27,6 +27,7 @@ import { readPresetFields } from "./openAI/shared";
 type PluginResult = {
   success: boolean;
   content: string | ReadableStream<string>;
+  noRetry?: boolean;
 };
 
 type PluginProviderFunction = (
@@ -150,6 +151,7 @@ async function formatPluginResponse(
     return {
       type: "fail",
       result: failText,
+      noRetry: d.noRetry === true,
       model: responseModel,
     };
   }
