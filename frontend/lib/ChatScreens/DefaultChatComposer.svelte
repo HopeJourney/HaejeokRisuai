@@ -611,7 +611,7 @@
     ></div>
   {/if}
   <div
-    class="flex items-stretch w-full rs-chat-input-row"
+    class="flex items-stretch w-full rs-chat-input-row risu-chat-input-bar"
     class:ring-2={inputFileDropActive}
     class:ring-blue-500={inputFileDropActive}
     role="region"

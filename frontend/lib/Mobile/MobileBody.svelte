@@ -77,7 +77,7 @@
 </nav>
 {/if}
 
-<div class="w-full flex-1 overflow-y-auto bg-bgcolor relative min-h-0">
+<div class="w-full flex-1 overflow-y-auto bg-bgcolor relative min-h-0 risu-mobile-body">
     {#if $MobileSideBar > 0}
         <div
             class="w-full flex flex-col h-full overflow-y-auto"

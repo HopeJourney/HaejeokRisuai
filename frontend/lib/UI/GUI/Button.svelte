@@ -1,7 +1,7 @@
 <button
     onclick={onclick}
     {disabled}
-    class="{getButtonClass(styled, selected)} rs-button border text-textcolor rounded-md shadow-xs focus:outline-hidden focus:ring-2 transition-colors duration-200{className ? (" " + className) : ""}"
+    class="{getButtonClass(styled, selected)} rs-button risu-btn risu-btn-{styled} border text-textcolor rounded-md shadow-xs focus:outline-hidden focus:ring-2 transition-colors duration-200{className ? (" " + className) : ""}"
     class:opacity-50={disabled}
     class:cursor-not-allowed={disabled}
     class:px-4 = {size == "md"}
