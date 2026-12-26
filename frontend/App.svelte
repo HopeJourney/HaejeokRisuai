@@ -75,6 +75,8 @@
   import { createSqlQuery } from "./ts/storage/sql/sqlQuery.svelte";
   import { trackSettingKeys } from "./ts/storage/sql/storageEvents.svelte";
   import type { SettingFields } from "@risuai/protocol/domain/setting.ts";
+  import { startAuroraArt } from "./ts/gui/auroraArt";
+  import { ColorSchemeTypeStore } from "./ts/gui/colorscheme";
 
   const auxiliaryChatLaunch = isTauri
     ? parseTauriChatWorkspaceLaunch(location.search)
@@ -91,6 +93,8 @@
     "macosSidebarOpacity",
     "autoHideAndroidNavigationBar",
     "autoHideAndroidNavigationBarInSidebar",
+    "theme",
+    "font",
   ] as const satisfies readonly (keyof SettingFields)[];
 
   type AppSettingsKey = (typeof appSettingsKeys)[number];
@@ -104,6 +108,8 @@
     macosSidebarOpacity: 0,
     autoHideAndroidNavigationBar: false,
     autoHideAndroidNavigationBarInSidebar: false,
+    theme: "",
+    font: "default",
   };
 
   const appSettingsQuery = createSqlQuery({
@@ -263,6 +269,21 @@
         });
       });
     }
+  });
+  $effect(() => {
+    const aurora = appSettings.theme === "aurora";
+    const dark = $ColorSchemeTypeStore === "dark";
+    const root = document.documentElement;
+    root.classList.toggle("risu-aurora", aurora);
+    root.classList.toggle("risu-aurora-light", aurora && !dark);
+    root.classList.toggle(
+      "risu-aurora-font",
+      aurora && (appSettings.font || "default") === "default",
+    );
+    if (!aurora) {
+      return;
+    }
+    return startAuroraArt(dark);
   });
 </script>
 

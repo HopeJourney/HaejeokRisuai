@@ -196,7 +196,10 @@
         {/if}
     </div>
 {:else}
-    <div class="rs-classic-chat-workspace grow h-full min-w-0 relative justify-center flex">
+    <div
+        class="rs-classic-chat-workspace grow h-full min-w-0 relative justify-center flex risu-main-stage"
+        class:risu-stage-chat={$selectedCharID >= 0}
+    >
         <SideBarArrow />
         <div class="rs-classic-chat-layers h-full w-full min-w-0 flex justify-center">
             <BackgroundDom />

@@ -422,7 +422,7 @@
       aria-hidden="true"
     ></div>
   {/if}
-  <div class="flex items-stretch w-full rs-chat-input-row">
+  <div class="flex items-stretch w-full rs-chat-input-row risu-chat-input-bar">
     {#if settings.useChatSticker && !isGroupCharacterLike(currentCharacter)}
       <button
         type="button"
