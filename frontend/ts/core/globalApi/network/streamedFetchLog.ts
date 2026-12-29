@@ -610,6 +610,7 @@ export function pipeFetchLogStream(
   entry: FetchLogEntry,
   readableStream: ReadableStream<Uint8Array>,
   contentType: string | null = null,
+  onComplete?: () => void,
 ): ReadableStream<Uint8Array> {
   const [logStream, consumerStream] = readableStream.tee();
   const collector = new StreamedFetchLogCollector(contentType);
@@ -629,6 +630,7 @@ export function pipeFetchLogStream(
       entry.response = collector.finish();
     } catch (err) {
       const partial = collector.finish();
+      entry.success = false;
       entry.response =
         partial || (err instanceof Error ? err.message : String(err));
     } finally {
@@ -637,6 +639,7 @@ export function pipeFetchLogStream(
       } catch {
         // no-op
       }
+      onComplete?.();
     }
   })();
 
@@ -646,6 +649,7 @@ export function pipeFetchLogStream(
 export function attachFetchLogToResponse(
   entry: FetchLogEntry | null,
   response: Response,
+  onComplete?: () => void,
 ): Response {
   if (!entry) return response;
 
@@ -654,16 +658,23 @@ export function attachFetchLogToResponse(
 
   if (!response.body || [101, 204, 205, 304].includes(response.status)) {
     entry.response = "";
+    onComplete?.();
     return response;
   }
 
   const contentType = response.headers.get("content-type");
   if (isBinaryContentType(contentType)) {
     entry.response = `[Binary response: ${contentType}]`;
+    onComplete?.();
     return response;
   }
 
-  const pipedBody = pipeFetchLogStream(entry, response.body, contentType);
+  const pipedBody = pipeFetchLogStream(
+    entry,
+    response.body,
+    contentType,
+    onComplete,
+  );
   return new Response(pipedBody, {
     headers: response.headers,
     status: response.status,

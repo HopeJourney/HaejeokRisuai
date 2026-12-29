@@ -16,11 +16,12 @@ import {
   getDurableGenerationContext,
 } from "../../../network/durableModelJobs";
 import { getNodeServerProxyAuth } from "../../../storage/files/nodeStorage";
-import { addFetchLogEntry, type fetchLog } from "./fetchLog";
 import {
-  attachFetchLogToResponse,
-  pipeFetchLogStream,
-} from "./streamedFetchLog";
+  attachDeferredFetchLog,
+  createFetchLogEntry,
+  recordFetchLogEntry,
+  type fetchLog,
+} from "./fetchLog";
 import { fetchViaProxyJobWs } from "./proxyJobWsFetch";
 import {
   buildTimeoutSignal,
@@ -329,11 +330,7 @@ async function tryDurableFetchNative(
       generationId: arg.chatId,
       interceptor: arg.interceptor,
     });
-    if (ctx.fetchLogEntry) {
-      return attachFetchLogToResponse(ctx.fetchLogEntry, durableResponse);
-    }
-
-    return durableResponse;
+    return attachDeferredFetchLog(ctx.fetchLogEntry, durableResponse);
   } catch (error) {
     if (!(error instanceof DurableModelJobUnavailableError)) throw error;
     console.warn(
@@ -784,13 +781,11 @@ async function runNativeStreamFetch(
 
   const stream = session.createStream();
   const resHeaders = await session.waitHeaders();
-  const contentType = resHeaders?.["content-type"] ?? resHeaders?.["Content-Type"] ?? null;
-  const readableStream =
-    ctx.shouldLogFetch && ctx.fetchLogEntry
-      ? pipeFetchLogStream(ctx.fetchLogEntry, stream, contentType)
-      : stream;
+  const response = await buildNativeResponse(session, stream, resHeaders);
 
-  return await buildNativeResponse(session, readableStream, resHeaders);
+  return ctx.shouldLogFetch
+    ? attachDeferredFetchLog(ctx.fetchLogEntry, response)
+    : response;
 }
 
 /**
@@ -917,10 +912,10 @@ function assertNativeBodyPresent(arg: FetchNativeArgs): void {
 }
 
 /**
- * Registers the request in the fetch log when logging is enabled, returning
- * its log index or null.
- * 로깅이 활성화된 경우 요청을 페치 로그에 등록하고 로그 인덱스 또는
- * null을 반환함.
+ * Creates a pending fetch log entry when logging is enabled, without pushing it
+ * to the request log until the response stream finishes.
+ * 로깅이 활성화된 경우 응답 스트림이 끝날 때까지 요청 로그에 추가하지 않고
+ * 대기 중인 페치 로그 항목을 생성함.
  */
 function logNativeFetch(
   url: string,
@@ -928,10 +923,10 @@ function logNativeFetch(
   realBody: Uint8Array<ArrayBuffer> | undefined,
 ): fetchLog | null {
   if (!(arg.logFetch ?? true)) return null;
-  return addFetchLogEntry({
+  return createFetchLogEntry({
     body: realBody ? new TextDecoder().decode(realBody) : "",
     headers: arg.headers,
-    response: "Streamed Fetch",
+    response: "",
     success: true,
     url: url,
     resType: "stream",
@@ -997,6 +992,56 @@ async function fetchViaUserScript(
 }
 
 /**
+ * Records a transport failure onto a pending fetch log entry before rethrowing.
+ * 예외를 다시 던지기 전에 대기 중인 페치 로그 항목에 전송 실패를 기록함.
+ *
+ * @param entry - Pending fetch log entry, or null when logging is disabled. 대기 중인 페치 로그 항목, 로깅 비활성 시 null.
+ * @param error - Thrown transport error. 발생한 전송 오류.
+ */
+function recordNativeFetchFailure(entry: fetchLog | null, error: unknown): void {
+  if (!entry) return;
+  entry.success = false;
+  entry.response = error instanceof Error ? error.message : `${error}`;
+  recordFetchLogEntry(entry);
+}
+
+/**
+ * Dispatches the request across the selected transport branch and attaches
+ * deferred fetch logging to the resulting Response.
+ * 선택된 전송 분기로 요청을 실행하고 결과 Response에 지연 페치 로깅을 연결함.
+ */
+async function dispatchNativeFetch(
+  ctx: FetchNativeContext,
+  cleanupGuard: { cleanupTimeoutOnReturn: boolean },
+): Promise<Response> {
+  const userScriptResponse = await fetchViaUserScript(
+    ctx.url,
+    ctx,
+    ctx.realBody,
+    ctx.throughProxy,
+  );
+  if (userScriptResponse) {
+    return attachDeferredFetchLog(ctx.fetchLogEntry, userScriptResponse);
+  }
+  if (isTauri || isCapacitor) {
+    return await runNativeStreamFetch(ctx, cleanupGuard);
+  }
+  if (ctx.throughProxy) {
+    return attachDeferredFetchLog(
+      ctx.fetchLogEntry,
+      await fetchViaProxyRoute(ctx),
+    );
+  }
+  const directResponse = await fetch(ctx.url, {
+    body: ctx.realBody,
+    headers: ctx.headers,
+    method: ctx.method,
+    signal: ctx.requestSignal,
+  });
+  return attachDeferredFetchLog(ctx.fetchLogEntry, directResponse);
+}
+
+/**
  * Fetches data from a given URL using native fetch or through a proxy.
  * 네이티브 fetch 또는 프록시를 통해 지정된 URL에서 데이터를 가져옴.
  *
@@ -1040,32 +1085,10 @@ export async function fetchNative(
 
   const cleanupGuard = { cleanupTimeoutOnReturn: true };
   try {
-    const userScriptResponse = await fetchViaUserScript(
-      url,
-      ctx,
-      realBody,
-      throughProxy,
-    );
-    if (userScriptResponse) {
-      return attachFetchLogToResponse(ctx.fetchLogEntry, userScriptResponse);
-    }
-    if (isTauri || isCapacitor) {
-      return await runNativeStreamFetch(ctx, cleanupGuard);
-    }
-    if (throughProxy) {
-      return attachFetchLogToResponse(
-        ctx.fetchLogEntry,
-        await fetchViaProxyRoute(ctx),
-      );
-    }
-
-    const directResponse = await fetch(url, {
-      body: realBody,
-      headers: ctx.headers,
-      method,
-      signal: ctx.requestSignal,
-    });
-    return attachFetchLogToResponse(ctx.fetchLogEntry, directResponse);
+    return await dispatchNativeFetch(ctx, cleanupGuard);
+  } catch (error) {
+    recordNativeFetchFailure(ctx.fetchLogEntry, error);
+    throw error;
   } finally {
     if (cleanupGuard.cleanupTimeoutOnReturn) timeoutSignal.cleanup();
   }
