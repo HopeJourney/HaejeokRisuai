@@ -6,7 +6,7 @@ import type { ChatFields } from "@risuai/protocol/domain/chat.ts";
 import type { character } from "@risuai/protocol/domain/legacy/character.ts";
 import { readCharacterParseFields } from "../../character/characterParseFields";
 import { currentParserCharacter } from "../../parser/parserState.svelte";
-import { SqlReadCache } from "../../storage/sql/sqlReadCache";
+import { DBCache } from "../../storage/sql/dbCache";
 import { onStorageChanged } from "../../storage/sql/storageEvents.svelte";
 import type {
   Chat,
@@ -51,10 +51,10 @@ const CHAT_READ_KEYS: [keyof ChatFields, ...(keyof ChatFields)[]] = [
   "activeBtwSessionId",
 ];
 
-const chatFieldsCache = new SqlReadCache<string, ChatFields>({
+const chatFieldsCache = new DBCache<ChatFields>({
   maxEntries: 8,
 });
-const chatViewCache = new SqlReadCache<string, Chat | null>({
+const chatViewCache = new DBCache<Chat | null>({
   maxEntries: 2,
 });
 

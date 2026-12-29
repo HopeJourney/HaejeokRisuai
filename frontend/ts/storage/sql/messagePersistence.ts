@@ -1,7 +1,12 @@
+import { getLogger } from "@logtape/logtape";
 import { v4 as uuidv4 } from "uuid";
+import isEqual from "lodash/isEqual";
 import type { Message } from "@risuai/protocol/domain/database.ts";
+import { createEmptySqlCommit } from "./sqlCommit";
+import { commitSqlChanges } from "./sqlCommitCoordinator";
 import { getSqlStorage } from "./sqlStorageFactory";
-import { batchStorageNotifications } from "./storageEvents.svelte";
+
+const logger = getLogger(["haejeok", "storage", "messagePersistence"]);
 
 function generateUniqueMessageId(usedIds: Set<string>): string {
   let candidate = uuidv4();
@@ -84,12 +89,11 @@ export async function saveChatMessage(
 }
 
 /**
- * Persists a batch of message updates and deletions directly through {@link ISqlStorage.message}.
+ * Assigns missing message identifiers and collects every current identifier.
+ * 누락된 메시지 식별자를 부여하고 현재 메시지 식별자를 모두 수집함.
  *
- * @param chatId - Owning chat identifier.
- * @param msgs - Messages to upsert.
- * @param previousMessageIds - Earlier message IDs used to detect removed messages.
- * @param requireDurable - Rethrows errors when callers require confirmed persistence.
+ * @param msgs - Messages whose identifiers are collected. 식별자를 수집할 메시지.
+ * @returns Set of current message identifiers. 현재 메시지 식별자 집합.
  */
 function collectCurrentMessageIds(msgs: Message[]): Set<string> {
   const currentIds = new Set<string>();
@@ -98,6 +102,80 @@ function collectCurrentMessageIds(msgs: Message[]): Set<string> {
     currentIds.add(id);
   }
   return currentIds;
+}
+
+/**
+ * Compares the text fields of two messages.
+ * 두 메시지의 텍스트 필드를 비교함.
+ *
+ * @param stored - Message loaded from storage. 저장소에서 불러온 메시지.
+ * @param desired - Message to persist. 저장할 메시지.
+ * @returns True when the text fields match. 텍스트 필드가 같으면 true.
+ */
+function messageTextMatches(stored: Message, desired: Message): boolean {
+  return (
+    stored.role === desired.role &&
+    stored.data === desired.data &&
+    stored.saying === desired.saying &&
+    stored.chatId === desired.chatId &&
+    stored.time === desired.time &&
+    stored.name === desired.name
+  );
+}
+
+/**
+ * Compares the metadata fields of two messages.
+ * 두 메시지의 메타데이터 필드를 비교함.
+ *
+ * @param stored - Message loaded from storage. 저장소에서 불러온 메시지.
+ * @param desired - Message to persist. 저장할 메시지.
+ * @returns True when the metadata fields match. 메타데이터 필드가 같으면 true.
+ */
+function messageMetadataMatches(stored: Message, desired: Message): boolean {
+  return (
+    stored.otherUser === desired.otherUser &&
+    stored.disabled === desired.disabled &&
+    stored.isComment === desired.isComment &&
+    isEqual(stored.generationInfo, desired.generationInfo) &&
+    isEqual(stored.promptInfo, desired.promptInfo) &&
+    isEqual(stored.illustrations, desired.illustrations)
+  );
+}
+
+/**
+ * Compares the stored fields of two messages, ignoring storage-only fields.
+ * 저장소 전용 필드를 제외하고 두 메시지의 저장 대상 필드를 비교함.
+ *
+ * @param stored - Message loaded from storage. 저장소에서 불러온 메시지.
+ * @param desired - Message to persist. 저장할 메시지.
+ * @returns True when both messages carry identical content. 두 메시지의 내용이 같으면 true.
+ */
+function messageContentMatches(stored: Message, desired: Message): boolean {
+  return (
+    messageTextMatches(stored, desired) &&
+    messageMetadataMatches(stored, desired)
+  );
+}
+
+/**
+ * Checks whether desired messages match currently stored messages in order and content.
+ * 원하는 메시지가 현재 저장된 메시지와 순서와 내용에서 일치하는지 확인함.
+ *
+ * @param existing - Messages currently stored in the chat. 채팅에 현재 저장된 메시지.
+ * @param desired - Messages that should be stored. 저장되어야 할 메시지.
+ * @returns True when no message persistence is needed. 메시지 저장이 필요 없으면 true.
+ */
+function messageListsEqual(
+  existing: readonly Message[],
+  desired: readonly Message[],
+): boolean {
+  if (existing.length !== desired.length) return false;
+  for (let index = 0; index < desired.length; index++) {
+    const stored = existing[index];
+    const next = desired[index];
+    if (!messageContentMatches(stored, next)) return false;
+  }
+  return true;
 }
 
 function existingItemCovered(
@@ -134,100 +212,110 @@ function buildMessageUpserts(
   msgs: Message[],
   positionById: Map<string, number>,
   existingLength: number,
-  useIncomingOrder: boolean,
-): Array<{ message: Message; position: number }> {
+): Array<{ id: string; message: Message; position: number }> {
   let nextPosition = existingLength;
-  return msgs.map((message, index) => {
-    const id = (message.chatId ||= uuidv4());
-    if (useIncomingOrder) {
-      positionById.set(id, index);
-      return { message, position: index };
-    }
+  return msgs.map((message) => {
+    const id = message.chatId ?? uuidv4();
+    message.chatId = id;
     let position = positionById.get(id);
     if (position === undefined) {
       position = nextPosition++;
       positionById.set(id, position);
     }
-    return { message, position };
+    return { id, message, position };
   });
 }
 
 /**
- * Checks whether an existing persisted message already matches the incoming
- * message and target position so unchanged rows skip redundant SQL writes.
- * 이미 저장된 메시지가 입력 메시지 및 목표 위치와 완전히 일치하는지 확인해
- * 변경 없는 행의 불필요한 SQL 쓰기를 건너뜀.
+ * Persists message upserts and deletions as one batched SQL commit, skipping
+ * unchanged writes so storage invalidation events are not fired needlessly.
+ * 변경 없는 쓰기를 건너뛰어 저장소 무효화 이벤트가 불필요하게 발생하지 않도록
+ * 메시지 업서트와 삭제를 하나의 배치 SQL 커밋으로 영속화함.
+ *
+ * @param chatId - Owning chat identifier. 소유 채팅 식별자.
+ * @param msgs - Messages that should be stored. 저장되어야 할 메시지.
+ * @param previousMessageIds - Earlier message IDs used to detect removed messages. 삭제 감지에 사용할 이전 메시지 식별자.
+ * @param requireDurable - Rethrows errors when callers require confirmed persistence. 호출자가 확실한 저장을 요구하면 오류를 다시 던짐.
+ * @returns True when a commit was written. 커밋이 기록되었으면 true.
  */
-function isPersistedMessageUnchanged(
-  existing: { message: Message; position: number } | undefined,
-  nextMessage: Message,
-  nextPosition: number,
-): boolean {
-  if (!existing || existing.position !== nextPosition) return false;
-  if (
-    existing.message.data !== nextMessage.data ||
-    existing.message.role !== nextMessage.role ||
-    existing.message.saying !== nextMessage.saying ||
-    existing.message.name !== nextMessage.name ||
-    existing.message.time !== nextMessage.time ||
-    existing.message.disabled !== nextMessage.disabled ||
-    existing.message.isComment !== nextMessage.isComment
-  ) {
-    return false;
-  }
-  return JSON.stringify(existing.message) === JSON.stringify(nextMessage);
-}
-
 export async function commitChatMessages(
   chatId: string,
   msgs: Message[],
   previousMessageIds: string[] = [],
   requireDurable = false,
-): Promise<void> {
+): Promise<boolean> {
+  const startedAt = performance.now();
   const currentIds = collectCurrentMessageIds(msgs);
   try {
     const storage = await getSqlStorage();
     const existing = await storage.message.list(chatId, { mode: "full" });
-    const existingById = new Map<string, { message: Message; position: number }>();
+    const removedIds = previousMessageIds.filter((id) => !currentIds.has(id));
+    if (removedIds.length === 0 && messageListsEqual(existing, msgs)) {
+      logger.debug(
+        "commitChatMessages skipped unchanged: {chatId} messages={count} ms={ms}",
+        {
+          chatId,
+          count: msgs.length,
+          ms: Math.round(performance.now() - startedAt),
+        },
+      );
+      return false;
+    }
+
+    const existingById = new Map<
+      string,
+      { message: Message; position: number }
+    >();
     for (let index = 0; index < existing.length; index++) {
       const id = existing[index].chatId;
       if (id) existingById.set(id, { message: existing[index], position: index });
     }
-    const removedIds = previousMessageIds.filter((id) => !currentIds.has(id));
-    const hasRemovals = removedIds.length > 0;
-    const coversExisting =
-      existing.length > 0 &&
-      existing.every((item) => existingItemCovered(item, currentIds));
-    const useIncomingOrder = coversExisting || hasRemovals;
     const positionById = buildPositionById(
       msgs,
       existing,
       currentIds,
-      hasRemovals,
+      removedIds.length > 0,
     );
-    const upserts = buildMessageUpserts(
-      msgs,
-      positionById,
-      existing.length,
-      useIncomingOrder,
-    );
-    const changedUpserts = upserts.filter(({ message, position }) => {
-      const id = message.chatId;
-      return !id || !isPersistedMessageUnchanged(existingById.get(id), message, position);
+    const upserts = buildMessageUpserts(msgs, positionById, existing.length);
+    const changedUpserts = upserts.filter(({ id, message, position }) => {
+      const stored = existingById.get(id);
+      return (
+        !stored ||
+        stored.position !== position ||
+        !messageContentMatches(stored.message, message)
+      );
     });
-    if (removedIds.length === 0 && changedUpserts.length === 0) return;
+    if (removedIds.length === 0 && changedUpserts.length === 0) {
+      return false;
+    }
 
-    await batchStorageNotifications(async () => {
-      for (const removedId of removedIds) {
-        await storage.message.delete(chatId, removedId);
-      }
-      for (const { message, position } of changedUpserts) {
-        await storage.message.save(chatId, { ...message, position });
-      }
-    });
+    const commit = createEmptySqlCommit(storage.getRevision());
+    for (const { id, message, position } of changedUpserts) {
+      commit.messages.push({
+        id,
+        chatId,
+        position,
+        data: { ...message, position },
+      });
+    }
+    if (removedIds.length > 0) {
+      commit.messageDeletes = [{ chatId, ids: removedIds }];
+    }
+    await commitSqlChanges(storage, commit);
+    logger.debug(
+      "commitChatMessages committed: {chatId} upserts={upserts} removed={removed} total={total} existing={existing} ms={ms}",
+      {
+        chatId,
+        upserts: changedUpserts.length,
+        removed: removedIds.length,
+        total: msgs.length,
+        existing: existing.length,
+        ms: Math.round(performance.now() - startedAt),
+      },
+    );
+    return true;
   } catch (error) {
-    console.error("[messagePersistence] Failed to commit messages:", error);
-    if (requireDurable) throw error;
+    throw error;
   }
 }
 

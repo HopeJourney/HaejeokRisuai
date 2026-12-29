@@ -19,6 +19,7 @@ import type {
 } from "../../../shared/protocol/domain/lorebook.ts";
 import type {
   PluginMetadata,
+  PluginRecordWithScript,
   PluginScript,
   PluginStorageValue,
 } from "../../../shared/protocol/domain/pluginTypes.ts";
@@ -67,6 +68,7 @@ import {
   numberSchema,
   pluginMetadataListSchema,
   pluginMetadataNullableSchema,
+  pluginRecordWithScriptListSchema,
   pluginScriptSchema,
   restoreApplyResultSchema,
   restorePreviewSchema,
@@ -319,6 +321,12 @@ export function createPluginDomain(ctx: RpcDomainContext): IPluginStorage {
       ctx.rpc("plugin", "load", pluginMetadataNullableSchema, [pluginId]),
     loadAll: (options?: PluginLoadOptions): Promise<PluginMetadata[]> =>
       ctx.rpc("plugin", "loadAll", pluginMetadataListSchema, [options]),
+    loadAllWithScripts: (
+      options?: PluginLoadOptions,
+    ): Promise<PluginRecordWithScript[]> =>
+      ctx.rpc("plugin", "loadAllWithScripts", pluginRecordWithScriptListSchema, [
+        options,
+      ]),
     upsert: (plugin: PluginMetadata): Promise<void> =>
       ctx.rpcVoid("plugin", "upsert", [plugin]),
     upsertMany: (plugins: readonly PluginMetadata[]): Promise<void> =>
@@ -327,6 +335,7 @@ export function createPluginDomain(ctx: RpcDomainContext): IPluginStorage {
       ctx.rpcVoid("plugin", "delete", [pluginId]),
     deleteMany: (pluginIds: readonly string[]): Promise<void> =>
       ctx.rpcVoid("plugin", "deleteMany", [pluginIds]),
+    patchArguments: (id, patch) => ctx.rpcVoid("plugin", "patchArguments", [id, patch]),
     setEnabled: (pluginId: string, enabled: boolean): Promise<void> =>
       ctx.rpcVoid("plugin", "setEnabled", [pluginId, enabled]),
     reorder: (pluginIds: readonly string[]): Promise<void> =>

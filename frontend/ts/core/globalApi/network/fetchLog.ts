@@ -174,7 +174,7 @@ export function pipeFetchLog(
   readableStream: ReadableStream<Uint8Array>,
   contentType: string | null = null,
 ) {
-  const entry = fetchLogs[fetchLogIndex];
+  const entry = fetchLogs.at(fetchLogIndex);
   if (!entry) return readableStream;
   return pipeFetchLogStream(entry, readableStream, contentType);
 }

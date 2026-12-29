@@ -1,3 +1,4 @@
+import { getLogger } from "@logtape/logtape";
 import { activeSelection } from "src/ts/storage/sql/activeSelection.svelte";
 import {
   compactChatMessages,
@@ -25,6 +26,8 @@ import {
   isGroupCharacterLike,
 } from "./chatHelpers";
 import { updateActiveChat } from "./defaultChatScreenHelpers";
+
+const logger = getLogger(["haejeok", "chat", "send"]);
 
 /** Registry that tracks active AbortControllers by chat identifier. */
 /** 채팅 식별자별 활성 AbortController를 추적하는 레지스트리. */
@@ -211,6 +214,7 @@ async function processCharacterInput(
   character: CharacterFields,
   inputText: string,
 ): Promise<string> {
+  const startedAt = performance.now();
   const executionTarget = {
     characterId: character.chaId,
     chatId: options.activeChat.id,
@@ -223,18 +227,35 @@ async function processCharacterInput(
   });
   if (triggerResult) {
     const replacedMessages = triggerResult.chat.message;
-    if (!isEqual(options.currentChat, replacedMessages)) {
-      await commitChatMessages(
-        options.activeChat.id,
-        replacedMessages,
-        collectMessageIds(options.currentChat),
-      );
+    const persistedMessages = isEqual(options.currentChat, replacedMessages)
+      ? false
+      : await commitChatMessages(
+          options.activeChat.id,
+          replacedMessages,
+          collectMessageIds(options.currentChat),
+        );
+    const chatPatch = diffChatUpdate(beforeChat, triggerResult.chat);
+    if (persistedMessages || chatPatch) {
       options.refreshMessages();
     }
-    const chatPatch = diffChatUpdate(beforeChat, triggerResult.chat);
     if (chatPatch) {
       void updateActiveChat(chatPatch);
     }
+    logger.debug(
+      "input trigger applied: {chatId} persisted={persisted} patched={patched} messages={messages} ms={ms}",
+      {
+        chatId: options.activeChat.id,
+        persisted: persistedMessages,
+        patched: Boolean(chatPatch),
+        messages: replacedMessages.length,
+        ms: Math.round(performance.now() - startedAt),
+      },
+    );
+  } else {
+    logger.debug("input trigger not matched: {chatId} ms={ms}", {
+      chatId: options.activeChat.id,
+      ms: Math.round(performance.now() - startedAt),
+    });
   }
   return await processScript(
     character,
@@ -304,6 +325,7 @@ function appendFileInlays(input: string, files: readonly string[]): string {
 export async function prepareSendPayload(
   options: SendPayloadOptions,
 ): Promise<SendPayloadResult> {
+  const startedAt = performance.now();
   let inputText = options.messageInput;
   let files = [...options.fileInput];
 
@@ -316,6 +338,10 @@ export async function prepareSendPayload(
     });
     if (commandProcessed !== false) {
       void compactChatMessages(options.activeChat.id);
+      logger.debug("slash command handled: {chatId} ms={ms}", {
+        chatId: options.activeChat.id,
+        ms: Math.round(performance.now() - startedAt),
+      });
       return {
         handledCommand: true,
         messageInput: "",
@@ -335,6 +361,15 @@ export async function prepareSendPayload(
     inputText === ""
       ? buildEmptyInputMessage(options)
       : await buildNonEmptyInputMessage(options, inputText);
+  logger.debug(
+    "send payload prepared: {chatId} messages={messages} files={files} ms={ms}",
+    {
+      chatId: options.activeChat.id,
+      messages: options.currentChat.length,
+      files: options.fileInput.length,
+      ms: Math.round(performance.now() - startedAt),
+    },
+  );
 
   return {
     handledCommand: false,

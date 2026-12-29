@@ -69,10 +69,12 @@ export function bindPluginDomain(domain: IPluginStorage): IPluginStorage {
     },
     load: (pluginId) => domain.load(pluginId),
     loadAll: (options) => domain.loadAll(options),
+    loadAllWithScripts: (options) => domain.loadAllWithScripts(options),
     upsert: (plugin) => domain.upsert(plugin),
     upsertMany: (plugins) => domain.upsertMany(plugins),
     delete: (pluginId) => domain.delete(pluginId),
     deleteMany: (pluginIds) => domain.deleteMany(pluginIds),
+    patchArguments: (id, patch) => domain.patchArguments(id, patch),
     setEnabled: (pluginId, enabled) => domain.setEnabled(pluginId, enabled),
     reorder: (pluginIds) => domain.reorder(pluginIds),
   };

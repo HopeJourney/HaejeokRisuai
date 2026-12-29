@@ -14,6 +14,7 @@ mod linux_renderer;
 #[cfg(target_os = "macos")]
 mod macos_vibrancy;
 mod sqlite_transaction;
+mod update_channel;
 #[cfg(target_os = "windows")]
 mod windows_installed_app;
 mod windows_shortcut;
@@ -38,7 +39,6 @@ fn get_app_display_name() -> &'static str {
 }
 
 use base64::{engine::general_purpose, Engine as _};
-use std::sync::LazyLock;
 
 // One client for every request, so connections to the same host are reused
 // instead of doing a new TCP and TLS handshake each time.
@@ -1444,6 +1444,8 @@ fn main() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
         .invoke_handler(tauri::generate_handler![
+            update_channel::is_package_managed,
+            update_channel::check_channel_update,
             get_safe_mode,
             get_app_display_name,
             native_request,

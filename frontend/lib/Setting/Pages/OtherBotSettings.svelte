@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useRootSettingsSave } from "src/ts/setting/settingsSave";
 
   import IllustrationSettings from "./IllustrationSettings.svelte";
   import ComfyWorkflowSettings from "./ComfyWorkflowSettings.svelte";
@@ -43,19 +44,17 @@
     ...defaultOtherBotSettings,
     ...(settingsQuery.data ?? {}),
   });
-  let appSettings = $state<OtherBotSettingsState>(
-    structuredClone($state.snapshot(defaultOtherBotSettings)),
-  );
+  let appSettings = $state<OtherBotSettingsState>(createOtherBotSettingsDefaults());
   let lastSettingsSnapshot = "";
   let previousSettingsSnapshot: OtherBotSettingsState | null = null;
-  let pendingSettingsWrites = 0;
+  const settingsSave = useRootSettingsSave();
   let submenu = $state(-1);
   let submenuInitialized = $state(false);
 
   $effect(() => {
     if (settingsQuery.data == null) return;
-    if (pendingSettingsWrites > 0) return;
-    const incoming = structuredClone($state.snapshot(settingsValues));
+    if (settingsSave.pending) return;
+    const incoming = $state.snapshot(settingsValues);
     if (incoming.NAIImgConfig.vibe_data && !incoming.NAIImgConfig.reference_strength_multiple) {
       incoming.NAIImgConfig.reference_strength_multiple = [0.7];
     }
@@ -63,7 +62,7 @@
     if (serialized === lastSettingsSnapshot) return;
     appSettings = incoming;
     lastSettingsSnapshot = serialized;
-    previousSettingsSnapshot = structuredClone($state.snapshot(incoming));
+    previousSettingsSnapshot = structuredClone(incoming);
     if (!submenuInitialized) {
       submenu = appSettings.useLegacyGUI ? -1 : (targetSubmenu ?? 0);
       submenuInitialized = true;
@@ -77,21 +76,14 @@
     if (serialized === lastSettingsSnapshot) return;
     const previous = previousSettingsSnapshot;
     lastSettingsSnapshot = serialized;
-    previousSettingsSnapshot = structuredClone($state.snapshot(snapshot));
+    previousSettingsSnapshot = snapshot;
     if (!previous) return;
-    pendingSettingsWrites += 1;
-    void (async () => {
-      try {
-        const sql = await getSqlStorage();
-        for (const key of otherBotSettingKeys) {
-          if (JSON.stringify(previous[key]) !== JSON.stringify(snapshot[key])) {
-            await sql.setting.set(key, snapshot[key]);
-          }
-        }
-      } finally {
-        pendingSettingsWrites -= 1;
-      }
-    })();
+    const changedKeys = otherBotSettingKeys.filter(
+      (key) => JSON.stringify(previous[key]) !== JSON.stringify(snapshot[key]),
+    );
+    for (const key of changedKeys) {
+      settingsSave.set(key, snapshot[key]);
+    }
   });
 
   $effect(() => {
