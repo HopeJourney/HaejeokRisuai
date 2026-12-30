@@ -38,8 +38,8 @@ export type StorageRpcDispatchResult =
   | {
       readonly ok: true;
       readonly body:
-        | { readonly __type: "undefined" }
-        | { readonly result: unknown };
+        | { readonly __type: "undefined"; readonly currentRevision?: number }
+        | { readonly result: unknown; readonly currentRevision?: number };
     }
   | {
       readonly ok: false;
@@ -282,11 +282,18 @@ function observeRpc(
   }
 }
 
-function encodeRpcResult(result: unknown): StorageRpcDispatchResult {
+function encodeRpcResult(
+  result: unknown,
+  currentRevision: number | null,
+): StorageRpcDispatchResult {
+  const revisionMeta =
+    currentRevision !== null && Number.isSafeInteger(currentRevision)
+      ? { currentRevision }
+      : {};
   if (result === undefined) {
-    return { ok: true, body: { __type: "undefined" } };
+    return { ok: true, body: { __type: "undefined", ...revisionMeta } };
   }
-  return { ok: true, body: { result } };
+  return { ok: true, body: { result, ...revisionMeta } };
 }
 
 async function executeSingleRpc(
@@ -309,13 +316,14 @@ async function executeSingleRpc(
     const result = await Promise.resolve(
       handleStorageRpc(storage, domain, method, decodedArgs),
     );
+    const revision = readRevision(storage);
     observeRpc(ctx, storage, {
       domain,
       method,
       args: decodedArgs,
       result,
     }, call.sourceClientId);
-    return encodeRpcResult(result);
+    return encodeRpcResult(result, revision);
   } catch (error) {
     return { ok: false, ...classifyRpcError(error) };
   }
