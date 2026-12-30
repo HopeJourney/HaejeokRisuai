@@ -53,7 +53,16 @@ export function commitSqlChanges(
       }
       throw new Error("Failed to commit SQL changes");
     });
-  const trackedOperation = operation.finally(finishSave);
+  const trackedOperation = operation.then(
+    (result) => {
+      finishSave(true);
+      return result;
+    },
+    (error: unknown) => {
+      finishSave(false);
+      throw error;
+    },
+  );
   storageQueues.set(
     storage,
     trackedOperation.then(
@@ -107,7 +116,16 @@ export function mutateSqlMessage<T>(
       }
       return null;
     })
-    .finally(finishSave);
+    .then(
+      (result) => {
+        finishSave(true);
+        return result;
+      },
+      (error: unknown) => {
+        finishSave(false);
+        throw error;
+      },
+    );
   storageQueues.set(
     storage,
     operation.then(
