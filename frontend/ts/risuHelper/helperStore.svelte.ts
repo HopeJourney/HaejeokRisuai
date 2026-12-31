@@ -7,7 +7,12 @@
 import { v4 as uuidv4 } from "uuid";
 import { risuHelperBridge } from "./state.svelte";
 import { detectNativeContext } from "./contextDetector";
-import { runHelperAgentLoop } from "./llm";
+import {
+  compactHelperHistory,
+  measureUncompactedHistory,
+  runHelperAgentLoop,
+  shouldAutoCompactHistory,
+} from "./llm";
 import { NativeHelperAdapter } from "./nativeAdapter";
 import {
   DEFAULT_HELPER_SETTINGS,
@@ -81,6 +86,8 @@ function sanitizeSessionForStorage(session: HelperChatSession): HelperChatSessio
       .map((m) => ({
         id: m.id,
         role: m.role,
+        kind: m.kind,
+        compactedCount: m.compactedCount,
         content: m.content,
         rawText: m.rawText,
         error: m.error,
@@ -391,13 +398,81 @@ class RisuHelperStore {
     this.showToast("메시지를 삭제했습니다.");
   }
 
+  /**
+   * Manually compacts the active session by summarizing all uncompacted messages
+   * so subsequent turns only read from the summary onward.
+   * 미압축 메시지를 요약하여 활성 세션을 수동으로 압축하고,
+   * 이후 턴부터는 요약 이후 대화만 읽도록 함.
+   */
+  async compactActiveSession(): Promise<boolean> {
+    if (this.busy) return false;
+    const session = this.activeSession;
+    const measured = measureUncompactedHistory(session.messages);
+    if (measured.messageCount < 2) {
+      this.showToast("압축할 이전 대화가 부족합니다.");
+      return false;
+    }
+
+    this.busy = true;
+    const ac = new AbortController();
+    this.abortController = ac;
+    const compactId = uuidv4();
+    const pendingMsg: HelperMessage = {
+      id: compactId,
+      role: "assistant",
+      kind: "compaction",
+      content: "",
+      streaming: true,
+      progressLabel: `이전 대화 ${measured.messageCount}개 메시지 압축(요약) 중...`,
+    };
+    const historyToCompact = [...session.messages];
+    session.messages = [...session.messages, pendingMsg];
+
+    const updateCompact = (patch: Partial<HelperMessage>) => {
+      const idx = session.messages.findIndex((m) => m.id === compactId);
+      if (idx !== -1) {
+        session.messages[idx] = { ...session.messages[idx], ...patch };
+      }
+    };
+
+    try {
+      const { summary, compactedCount } = await compactHelperHistory({
+        history: historyToCompact,
+        modelMode: this.settings.modelMode,
+        timeoutSeconds: this.settings.timeoutSeconds,
+        abortController: ac,
+        onChunk: (chunkText) => updateCompact({ content: chunkText }),
+      });
+
+      updateCompact({
+        streaming: false,
+        progressLabel: undefined,
+        content: summary,
+        compactedCount,
+      });
+      this.showToast(`이전 대화 ${compactedCount}개 메시지를 요약해 세션을 압축했습니다.`);
+      return true;
+    } catch (err) {
+      // Remove failed/aborted placeholder so session stays clean
+      session.messages = session.messages.filter((m) => m.id !== compactId);
+      const reason = err instanceof Error ? err.message : String(err);
+      this.showToast(`세션 압축 실패: ${reason}`);
+      return false;
+    } finally {
+      this.busy = false;
+      this.abortController = null;
+      session.updatedAt = Date.now();
+      this.persistSessions();
+    }
+  }
+
   async retryMessage(msgId: string): Promise<void> {
     if (this.busy) return;
     const session = this.activeSession;
     const idx = session.messages.findIndex((m) => m.id === msgId);
     if (idx === -1) return;
     const targetMsg = session.messages[idx];
-    if (targetMsg.role !== "assistant") return;
+    if (targetMsg.role !== "assistant" || targetMsg.kind === "compaction") return;
 
     // Resolve the prompt from retryInput or the preceding user message
     let promptText = targetMsg.retryInput || "";
@@ -438,6 +513,59 @@ class RisuHelperStore {
     await this.executeAssistantTurn(session, msgId, historySnapshot, promptText);
   }
 
+  /**
+   * Automatically compacts the session before sending the next turn when thresholds are exceeded.
+   * 기준치를 초과한 경우 다음 턴 전송 전에 세션을 자동으로 압축함.
+   */
+  private async maybeAutoCompactHistory(
+    session: HelperChatSession,
+    assistantId: string,
+    historySnapshot: HelperMessage[],
+    ac: AbortController,
+    onProgress: (label: string) => void,
+  ): Promise<HelperMessage[]> {
+    const shouldCompact = shouldAutoCompactHistory(historySnapshot, {
+      autoCompact: this.settings.autoCompact,
+      compactThresholdChars: this.settings.compactThresholdChars,
+      maxHistoryTurns: this.settings.maxHistoryTurns,
+    });
+    if (!shouldCompact) return historySnapshot;
+
+    onProgress("대화가 길어 세션을 자동 압축(요약)하는 중...");
+    try {
+      const { summary, compactedCount } = await compactHelperHistory({
+        history: historySnapshot,
+        modelMode: this.settings.modelMode,
+        timeoutSeconds: this.settings.timeoutSeconds,
+        abortController: ac,
+      });
+      const compactionMsg: HelperMessage = {
+        id: uuidv4(),
+        role: "assistant",
+        kind: "compaction",
+        compactedCount,
+        content: summary,
+      };
+      const aIdx = session.messages.findIndex((m) => m.id === assistantId);
+      const insertAt =
+        aIdx > 0 && session.messages[aIdx - 1]?.role === "user" ? aIdx - 1 : Math.max(0, aIdx);
+      session.messages = [
+        ...session.messages.slice(0, insertAt),
+        compactionMsg,
+        ...session.messages.slice(insertAt),
+      ];
+      this.persistSessions();
+      this.showToast(`이전 대화 ${compactedCount}개 메시지를 자동 압축했습니다.`);
+      return [...historySnapshot, compactionMsg];
+    } catch (compactErr) {
+      if (ac.signal.aborted) {
+        throw compactErr;
+      }
+      this.showToast("세션 자동 압축에 실패해 기존 최근 대화로 계속 진행합니다.");
+      return historySnapshot;
+    }
+  }
+
   private async executeAssistantTurn(
     session: HelperChatSession,
     assistantId: string,
@@ -456,6 +584,14 @@ class RisuHelperStore {
     };
 
     try {
+      const effectiveHistory = await this.maybeAutoCompactHistory(
+        session,
+        assistantId,
+        historySnapshot,
+        ac,
+        (label) => updateAssistant({ progressLabel: label }),
+      );
+
       const extraContext = await this.adapter.buildExtraContext(this.context, this.settings, {
         referenceChatIndex: this.referenceChatIndex,
         attachedFetchLog: this.attachedFetchLog,
@@ -469,7 +605,7 @@ class RisuHelperStore {
         context: this.context,
         snapshot: this.snapshot,
         extraContext,
-        history: historySnapshot,
+        history: effectiveHistory,
         userInput,
         modelMode: this.settings.modelMode,
         timeoutSeconds: this.settings.timeoutSeconds,

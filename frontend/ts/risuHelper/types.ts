@@ -12,6 +12,8 @@ export const DEFAULT_MAX_CONTENT_CHARS = 60000;
 export const DEFAULT_GHOSTWRITE_CHAT_CHARS = 10000;
 export const DEFAULT_GHOSTWRITE_MAX_MESSAGES = 12;
 export const MAX_CONTENT_CHAR_OPTIONS = [24000, 60000, 120000, 300000] as const;
+export const DEFAULT_COMPACT_THRESHOLD_CHARS = 24000;
+export const COMPACT_THRESHOLD_CHAR_OPTIONS = [12000, 24000, 48000, 80000] as const;
 
 export const ALLOWED_CONFIG_KEYS = [
   "temperature",
@@ -323,6 +325,8 @@ export interface HelperLoopMeta {
 export interface HelperMessage {
   id: string;
   role: "user" | "assistant";
+  kind?: "chat" | "compaction";
+  compactedCount?: number;
   content: string;
   rawText?: string;
   streaming?: boolean;
@@ -353,6 +357,8 @@ export interface HelperSettings {
   maxLlmCalls: number;
   maxHistoryTurns: number;
   maxContentChars: number;
+  autoCompact: boolean;
+  compactThresholdChars: number;
   dockWidth: number;
   wideMode: boolean;
   includeCharSummary: boolean;
@@ -367,6 +373,8 @@ export const DEFAULT_HELPER_SETTINGS: HelperSettings = {
   maxLlmCalls: 3,
   maxHistoryTurns: 12,
   maxContentChars: DEFAULT_MAX_CONTENT_CHARS,
+  autoCompact: true,
+  compactThresholdChars: DEFAULT_COMPACT_THRESHOLD_CHARS,
   dockWidth: 420,
   wideMode: false,
   includeCharSummary: true,

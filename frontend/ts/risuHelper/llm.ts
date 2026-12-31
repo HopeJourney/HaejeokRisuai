@@ -14,6 +14,7 @@ import { parseProposals, parseToolCalls } from "./parser";
 import { executeReadToolBatch, formatReadToolCatalog, formatToolCallSummary } from "./readTools";
 import type { NativeHelperAdapter } from "./nativeAdapter";
 import {
+  DEFAULT_COMPACT_THRESHOLD_CHARS,
   DEFAULT_MAX_CONTENT_CHARS,
   type HelperContext,
   type HelperLoopMeta,
@@ -25,6 +26,191 @@ import {
 } from "./types";
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
+const MIN_MESSAGES_FOR_AUTO_COMPACT = 4;
+const MAX_COMPACTION_INPUT_MSG_CHARS = 4000;
+const MAX_COMPACTION_TOTAL_INPUT_CHARS = 48000;
+
+/**
+ * Finds the index of the latest valid compaction summary message in history.
+ * 대화 기록에서 가장 최근의 유효한 세션 압축 요약 메시지 인덱스를 찾음.
+ */
+function findLastCompactionIndex(history: HelperMessage[]): number {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const msg = history[i];
+    if (msg.kind === "compaction" && !msg.error && !msg.streaming && msg.content.trim().length > 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Checks whether a message is a regular completed chat message (not a compaction/error/streaming entry).
+ * 메시지가 압축·오류·스트리밍 항목이 아닌 일반 완료 대화 메시지인지 확인함.
+ */
+function isRegularCompletedMessage(msg: HelperMessage): boolean {
+  return msg.kind !== "compaction" && !msg.error && !msg.streaming;
+}
+
+/**
+ * Selects only the latest compaction summary and messages strictly after it
+ * so pre-compaction messages are never re-read by the model.
+ * 가장 최근의 세션 압축 요약과 그 이후의 메시지만 선택하여,
+ * 압축 이전의 대화는 모델이 다시 읽지 않도록 함.
+ */
+export function selectActiveHistory(
+  history: HelperMessage[],
+  maxHistoryTurns: number,
+): { compactionSummary: string | null; recentMessages: HelperMessage[] } {
+  const lastCompactionIdx = findLastCompactionIndex(history);
+  const compactionSummary = lastCompactionIdx >= 0 ? history[lastCompactionIdx].content.trim() : null;
+  const sliceStart = lastCompactionIdx >= 0 ? lastCompactionIdx + 1 : 0;
+  const recentMessages = history
+    .slice(sliceStart)
+    .filter(isRegularCompletedMessage)
+    .slice(-(Math.max(1, maxHistoryTurns) * 2));
+
+  return { compactionSummary, recentMessages };
+}
+
+/**
+ * Measures uncompacted messages after the most recent compaction boundary.
+ * 가장 최근 세션 압축 경계 이후에 쌓인 미압축 메시지 수와 글자 수를 계산함.
+ */
+export function measureUncompactedHistory(history: HelperMessage[]): {
+  messageCount: number;
+  totalChars: number;
+  previousSummary: string | null;
+  messagesToCompact: HelperMessage[];
+} {
+  const lastCompactionIdx = findLastCompactionIndex(history);
+  const previousSummary = lastCompactionIdx >= 0 ? history[lastCompactionIdx].content.trim() : null;
+  const sliceStart = lastCompactionIdx >= 0 ? lastCompactionIdx + 1 : 0;
+  const messagesToCompact = history.slice(sliceStart).filter(isRegularCompletedMessage);
+
+  let totalChars = previousSummary ? previousSummary.length : 0;
+  for (const m of messagesToCompact) {
+    totalChars += (m.rawText || m.content || "").length;
+  }
+
+  return {
+    messageCount: messagesToCompact.length,
+    totalChars,
+    previousSummary,
+    messagesToCompact,
+  };
+}
+
+/**
+ * Determines whether the current session history should be automatically compacted
+ * before sending the next turn.
+ * 다음 턴을 전송하기 전에 현재 세션 대화를 자동으로 압축해야 하는지 판단함.
+ */
+export function shouldAutoCompactHistory(
+  history: HelperMessage[],
+  options: {
+    autoCompact: boolean;
+    compactThresholdChars?: number;
+    maxHistoryTurns: number;
+  },
+): boolean {
+  if (!options.autoCompact) return false;
+  const measured = measureUncompactedHistory(history);
+  if (measured.messageCount < MIN_MESSAGES_FOR_AUTO_COMPACT) return false;
+
+  const thresholdChars = Math.max(4000, Number(options.compactThresholdChars) || DEFAULT_COMPACT_THRESHOLD_CHARS);
+  const turnMessageLimit = Math.max(4, (Number(options.maxHistoryTurns) || 12) * 2);
+
+  return measured.totalChars >= thresholdChars || measured.messageCount >= turnMessageLimit;
+}
+
+/**
+ * Builds the LLM prompt messages for summarizing a RisuHelper session into a compact handoff note.
+ * RisuHelper 세션을 후속 대화용 압축 요약 노트로 정리하기 위한 LLM 프롬프트 메시지를 구성함.
+ */
+export function buildCompactionMessages(
+  previousSummary: string | null,
+  messagesToCompact: HelperMessage[],
+): OpenAIChat[] {
+  const transcriptParts: string[] = [];
+  let usedChars = 0;
+
+  for (const msg of messagesToCompact) {
+    const roleLabel = msg.role === "user" ? "사용자" : "RisuHelper";
+    const raw = (msg.content || msg.rawText || "").trim();
+    if (!raw) continue;
+    const clipped =
+      raw.length > MAX_COMPACTION_INPUT_MSG_CHARS
+        ? `${raw.slice(0, MAX_COMPACTION_INPUT_MSG_CHARS)}\n…(총 ${raw.length}자 중 일부 생략)`
+        : raw;
+    const entry = `[${roleLabel}]\n${clipped}`;
+    if (usedChars + entry.length > MAX_COMPACTION_TOTAL_INPUT_CHARS && transcriptParts.length > 0) {
+      transcriptParts.push("...(이전/중간 일부 메시지는 길이 제한으로 생략됨)");
+      break;
+    }
+    transcriptParts.push(entry);
+    usedChars += entry.length;
+  }
+
+  const systemPrompt = `당신은 RisuHelper 대화 세션을 압축(요약)하는 전담 요약기입니다.
+이 요약 이후에는 이전 대화 기록이 모델에 전달되지 않으므로, 후속 대화를 자연스럽고 정확하게 이어갈 수 있도록 핵심 사실만 간결하고 구조적으로 정리하세요.
+
+규칙:
+1. 한국어 마크다운으로 작성하고, 다음 항목을 포함하세요:
+   - **목표 및 진행 중인 작업**: 사용자가 달성하려는 목적과 현재 진행 상태
+   - **확인·수정한 대상**: 언급되거나 변경된 캐릭터, 로어북, 정규식, Lua, 페르소나, 모듈, 설정의 정확한 이름/인덱스/키
+   - **주요 결정 및 제약 사항**: 사용자가 지정한 스타일, 조건, 금지 사항, 선호도
+   - **미해결 항목 및 다음 단계**: 아직 남은 작업이나 이어서 처리할 내용
+2. 불필요한 인사말, 중복 설명, 긴 원문 복붙은 제거하고 핵심 정보만 압축하세요.
+3. \`risuhelper-tool\`이나 \`risuhelper-proposal\` 코드블록, 네이티브 function calling은 절대 출력하지 마세요.`;
+
+  const userParts: string[] = [];
+  if (previousSummary) {
+    userParts.push(`[이전 세션 압축 요약]\n${previousSummary}`);
+  }
+  userParts.push(`[이번에 압축할 대화 내용 (${messagesToCompact.length}개 메시지)]\n${transcriptParts.join("\n\n")}`);
+  userParts.push("위 내용을 하나의 최신 세션 압축 요약으로 통합해 주세요.");
+
+  return [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userParts.join("\n\n---\n\n") },
+  ];
+}
+
+/**
+ * Generates a compaction summary for the uncompacted portion of a RisuHelper session.
+ * RisuHelper 세션의 미압축 구간을 모델로 요약하여 압축 요약을 생성함.
+ */
+export async function compactHelperHistory(params: {
+  history: HelperMessage[];
+  modelMode: HelperModelMode;
+  timeoutSeconds: number;
+  abortController: AbortController;
+  onChunk?: (text: string) => void;
+}): Promise<{ summary: string; compactedCount: number }> {
+  const measured = measureUncompactedHistory(params.history);
+  if (measured.messagesToCompact.length === 0) {
+    throw new Error("압축할 대화 메시지가 없습니다.");
+  }
+
+  const promptMessages = buildCompactionMessages(measured.previousSummary, measured.messagesToCompact);
+  const summary = await callNativeModel(promptMessages, {
+    mode: params.modelMode,
+    timeoutSeconds: params.timeoutSeconds,
+    abortController: params.abortController,
+    onChunk: params.onChunk,
+  });
+
+  const cleaned = summary.trim();
+  if (!cleaned) {
+    throw new Error("세션 압축 요약 결과가 비어 있습니다.");
+  }
+
+  return {
+    summary: cleaned,
+    compactedCount: measured.messageCount,
+  };
+}
 
 function byteLength(s: string): number {
   return new TextEncoder().encode(s).length;
@@ -282,6 +468,11 @@ export function buildConversationMessages(params: {
 - 추가 L1 스킬(\`load_skill\`): ${l1Text}`;
   }
 
+  const { compactionSummary, recentMessages } = selectActiveHistory(history, maxHistoryTurns);
+  const compactionBlock = compactionSummary
+    ? `\n\n[이전 대화 세션 압축 요약 — 이 요약 이전의 대화는 전달되지 않음]\n${compactionSummary}`
+    : "";
+
   const systemPrompt = `당신은 HaejeokRisuai 안에 공식 내장된 소통형 어시스턴트 "RisuHelper"입니다.
 사용자의 질문(설정 의미, 사용법, 디버깅, 프롬프트/로어북/Lua/정규식/페르소나 작성)에 친절하고 정확하게 한국어로 답합니다.
 
@@ -298,20 +489,17 @@ ${skillPack.knowledgeText}
 ${clippedContent || "(비어 있음)"}
 \`\`\`${truncationRule}
 
-${extraBlocks.join("\n\n")}
+${extraBlocks.join("\n\n")}${compactionBlock}
 
 [수정·생성 제안 프로토콜]
 1. 단순 질문·상담·설명 요청일 때는 자연어 답변만 작성하고 제안 블록을 출력하지 마세요.
 2. 사용자가 편집·수정·덮어쓰기·새로 생성·삭제·설정 변경을 요청할 때는 설명과 함께 \`\`\`risuhelper-proposal 블록을 포함하세요. 사용자가 UI에서 Diff를 검토하고 "적용" 버튼을 눌러야 실제 반영됩니다.
 3. 삭제(\`delete_*\`) 제안은 사용자가 명시적으로 삭제를 요청했을 때만 사용하고, JSON 헤더는 유효한 JSON으로 작성하세요. 네이티브 API function calling(tool_call)은 절대 호출하지 말고 반드시 일반 텍스트 마크다운 코드블록으로만 출력하세요.${dynamicRules}${dynamicSchemas}${rawDelimiterBlock}${readToolsBlock}`;
 
-  const recentHistory: OpenAIChat[] = history
-    .filter((m) => !m.error && !m.streaming)
-    .slice(-(maxHistoryTurns * 2))
-    .map((m) => ({
-      role: m.role === "assistant" ? "assistant" : "user",
-      content: m.rawText || m.content,
-    }));
+  const recentHistory: OpenAIChat[] = recentMessages.map((m) => ({
+    role: m.role === "assistant" ? "assistant" : "user",
+    content: m.rawText || m.content,
+  }));
 
   return [
     { role: "system", content: systemPrompt },
