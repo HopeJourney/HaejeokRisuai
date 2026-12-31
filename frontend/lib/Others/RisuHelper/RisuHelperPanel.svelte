@@ -22,6 +22,7 @@
         CheckCircle2Icon,
         XCircleIcon,
         MoreVerticalIcon,
+        ArchiveIcon,
     } from "@lucide/svelte";
     import { MobileGUI, SizeStore, selectedCharID, settingsOpen } from "src/ts/core/stores.svelte";
     import { CharConfigSubMenu } from "src/ts/character/stores.svelte";
@@ -314,6 +315,15 @@
                 {#if !isCompactHeader}
                     <button
                         type="button"
+                        class="p-1.5 rounded-md hover:bg-selected text-textcolor2 hover:text-textcolor transition-colors cursor-pointer disabled:opacity-35 touch-manipulation"
+                        title="세션 압축 (이전 대화 요약 후 생략)"
+                        disabled={risuHelperStore.busy || risuHelperStore.messages.length < 2}
+                        onclick={() => void risuHelperStore.compactActiveSession()}
+                    >
+                        <ArchiveIcon size={14} />
+                    </button>
+                    <button
+                        type="button"
                         class="p-1.5 rounded-md hover:bg-selected text-textcolor2 hover:text-textcolor transition-colors cursor-pointer touch-manipulation"
                         title="워크스페이스 건강검진"
                         onclick={() => void risuHelperStore.runWorkspaceAudit()}
@@ -401,6 +411,18 @@
                                 >
                                     <SettingsIcon size={14} class="text-textcolor2 shrink-0" />
                                     <span>RisuHelper 설정</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="w-full flex items-center gap-2.5 px-3 py-2 text-left text-textcolor hover:bg-selected transition-colors cursor-pointer disabled:opacity-40 touch-manipulation"
+                                    disabled={risuHelperStore.busy || risuHelperStore.messages.length < 2}
+                                    onclick={() => {
+                                        moreMenuOpen = false;
+                                        void risuHelperStore.compactActiveSession();
+                                    }}
+                                >
+                                    <ArchiveIcon size={14} class="text-textcolor2 shrink-0" />
+                                    <span>세션 압축 (이전 대화 요약)</span>
                                 </button>
                                 <button
                                     type="button"
@@ -613,7 +635,47 @@
                 </div>
             {:else}
                 {#each risuHelperStore.messages as msg (msg.id)}
-                    {#if msg.role === "user"}
+                    {#if msg.kind === "compaction"}
+                        <div class="rounded-lg border border-borderc/70 bg-darkbg/80 overflow-hidden text-xs">
+                            <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-selected/40 border-b border-darkborderc/80 text-[11px] text-textcolor2">
+                                <div class="flex items-center gap-1.5 min-w-0 truncate">
+                                    {#if msg.streaming}
+                                        <LoaderCircleIcon size={12} class="animate-spin text-textcolor shrink-0" />
+                                        <span class="font-medium text-textcolor truncate">{msg.progressLabel || "세션 압축 중..."}</span>
+                                    {:else}
+                                        <ArchiveIcon size={12} class="text-textcolor shrink-0" />
+                                        <span class="font-semibold text-textcolor truncate">
+                                            세션 압축됨{msg.compactedCount ? ` · 이전 ${msg.compactedCount}개 메시지 요약` : ""}
+                                        </span>
+                                    {/if}
+                                </div>
+                                {#if !msg.streaming}
+                                    <button
+                                        type="button"
+                                        class="{isTouchDevice ? 'p-1.5' : 'p-0.5'} rounded hover:bg-selected text-textcolor2 hover:text-draculared cursor-pointer disabled:opacity-40 shrink-0 touch-manipulation"
+                                        title="압축 요약 삭제"
+                                        aria-label="압축 요약 삭제"
+                                        disabled={risuHelperStore.busy}
+                                        onclick={() => risuHelperStore.deleteMessage(msg.id)}
+                                    >
+                                        <Trash2Icon size={12} />
+                                    </button>
+                                {/if}
+                            </div>
+                            <details class="px-2.5 py-1.5 text-[11px] text-textcolor2" open={msg.streaming}>
+                                <summary class="cursor-pointer select-none hover:text-textcolor">
+                                    이 요약 이전의 대화는 모델에 전달되지 않습니다 · 요약 내용 보기
+                                </summary>
+                                <div class="mt-2 text-xs leading-relaxed text-textcolor">
+                                    {#if msg.content}
+                                        <RisuHelperMarkdown content={msg.content} onCopy={copyText} />
+                                    {:else}
+                                        <span class="text-textcolor2">요약 생성 중...</span>
+                                    {/if}
+                                </div>
+                            </details>
+                        </div>
+                    {:else if msg.role === "user"}
                         <div class="group flex items-end justify-end gap-1">
                             <button
                                 type="button"

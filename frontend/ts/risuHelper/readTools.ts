@@ -23,6 +23,166 @@ import { validateRegexPattern } from "./textEdits";
 export const MAX_TOOLS_PER_CALL = 6;
 const MAX_TOOL_RESULT_CHARS = 8000;
 const MAX_BATCH_RESULT_CHARS = 18000;
+export const DEFAULT_CHAT_MESSAGES_PREVIEW_CHARS = 400;
+export const MIN_CHAT_MESSAGES_PREVIEW_CHARS = 80;
+export const MAX_CHAT_MESSAGES_PREVIEW_CHARS = 800;
+export const DEFAULT_CHAT_MESSAGES_LIMIT = 30;
+export const MAX_CHAT_MESSAGES_LIMIT = 100;
+
+interface SimpleChatMessage {
+  role: string;
+  data: unknown;
+}
+
+export interface SingleChatMessageReadResult {
+  ok: boolean;
+  error?: string;
+  total?: number;
+  index?: number;
+  role?: string;
+  length?: number;
+  truncated?: boolean;
+  data?: string;
+}
+
+export interface ChatMessagePreviewItem {
+  index: number;
+  role: string;
+  length: number;
+  truncated: boolean;
+  data: string;
+}
+
+export interface ChatMessageListReadResult {
+  ok: boolean;
+  total: number;
+  startIndex: number;
+  endIndex: number;
+  hasMoreBefore: boolean;
+  hasMoreAfter: boolean;
+  previewChars: number;
+  messages: ChatMessagePreviewItem[];
+}
+
+/**
+ * Formats a single chat message read result without truncating the message body.
+ * 단일 채팅 메시지를 길이 제한 없이 끝까지 읽어 결과 객체로 반환함.
+ */
+export function formatSingleChatMessageResult(
+  messages: readonly SimpleChatMessage[],
+  rawIndex: unknown,
+): SingleChatMessageReadResult {
+  const total = messages.length;
+  if (total === 0) {
+    return { ok: false, error: "채팅에 메시지가 없습니다." };
+  }
+
+  let idx: number;
+  if (rawIndex === undefined || rawIndex === null || rawIndex === "") {
+    idx = total - 1;
+  } else {
+    const parsed = Number(rawIndex);
+    if (!Number.isInteger(parsed)) {
+      return { ok: false, error: `유효하지 않은 messageIndex입니다: ${String(rawIndex)}` };
+    }
+    idx = parsed < 0 ? total + parsed : parsed;
+  }
+
+  if (idx < 0 || idx >= total) {
+    return {
+      ok: false,
+      error: `메시지 인덱스(${idx})가 범위를 벗어났습니다 (전체 ${total}개, 0~${total - 1}).`,
+    };
+  }
+
+  const target = messages[idx];
+  const fullText = String(target.data ?? "");
+  return {
+    ok: true,
+    total,
+    index: idx,
+    role: target.role,
+    length: fullText.length,
+    truncated: false,
+    data: fullText,
+  };
+}
+
+/**
+ * Computes the start and end slice indices for multi-message chat reads.
+ * 여러/전체 채팅 메시지 조회 시 사용할 시작·종료 슬라이스 인덱스를 계산함.
+ */
+function computeChatMessageRange(
+  total: number,
+  options: { limit?: unknown; offset?: unknown; all?: unknown },
+): { startIndex: number; endIndex: number } {
+  const hasOffset = options.offset !== undefined && options.offset !== null && options.offset !== "";
+  const rawLimit = Number(options.limit);
+  const hasLimit = Number.isFinite(rawLimit);
+  const limit = hasLimit
+    ? Math.max(1, Math.min(MAX_CHAT_MESSAGES_LIMIT, Math.floor(rawLimit)))
+    : DEFAULT_CHAT_MESSAGES_LIMIT;
+
+  if (options.all === true || hasOffset) {
+    const parsedOffset = hasOffset ? Math.floor(Number(options.offset)) : 0;
+    const startIndex = Number.isFinite(parsedOffset) ? Math.max(0, Math.min(total, parsedOffset)) : 0;
+    const endIndex = options.all === true && !hasLimit ? total : Math.min(total, startIndex + limit);
+    return { startIndex, endIndex };
+  }
+
+  return {
+    startIndex: Math.max(0, total - limit),
+    endIndex: total,
+  };
+}
+
+/**
+ * Formats a multi-message or full-chat read result by truncating each message body
+ * to a bounded preview length.
+ * 전체 또는 여러 채팅 메시지를 조회할 때 각 메시지 본문을 일정 길이로 끊어 미리보기 결과로 반환함.
+ */
+export function formatChatMessageListResult(
+  messages: readonly SimpleChatMessage[],
+  options: {
+    limit?: unknown;
+    offset?: unknown;
+    previewChars?: unknown;
+    all?: unknown;
+  } = {},
+): ChatMessageListReadResult {
+  const total = messages.length;
+  const rawPreview = Number(options.previewChars);
+  const previewChars = Number.isFinite(rawPreview)
+    ? Math.max(MIN_CHAT_MESSAGES_PREVIEW_CHARS, Math.min(MAX_CHAT_MESSAGES_PREVIEW_CHARS, Math.floor(rawPreview)))
+    : DEFAULT_CHAT_MESSAGES_PREVIEW_CHARS;
+
+  const { startIndex, endIndex } = computeChatMessageRange(total, options);
+  const sliced: ChatMessagePreviewItem[] = messages.slice(startIndex, endIndex).map((m, i) => {
+    const fullText = String(m.data ?? "");
+    const truncated = fullText.length > previewChars;
+    const data = truncated
+      ? `${fullText.slice(0, previewChars)}…(총 ${fullText.length}자 중 앞 ${previewChars}자 · 전문: chat_message)`
+      : fullText;
+    return {
+      index: startIndex + i,
+      role: m.role,
+      length: fullText.length,
+      truncated,
+      data,
+    };
+  });
+
+  return {
+    ok: true,
+    total,
+    startIndex,
+    endIndex,
+    hasMoreBefore: startIndex > 0,
+    hasMoreAfter: endIndex < total,
+    previewChars,
+    messages: sliced,
+  };
+}
 
 const CONFIG_KEY_ALIASES: Record<string, string> = {
   presencepenalty: "PresensePenalty",
@@ -200,7 +360,7 @@ async function listCharacterFolders(): Promise<Array<Record<string, unknown>>> {
 export function formatReadToolCatalog(options: { allowFetchLog?: boolean } = {}): string {
   const list = [
     "`load_skill`(skillIds[])",
-    "`read_item`(kind: char_field|lorebook|regex|lua|persona|module|chat_messages|config, field?/key?, ...)",
+    "`read_item`(kind: char_field|lorebook|regex|lua|persona|module|chat_message|chat_messages|config, field?/key?, messageIndex? — `chat_message`는 단일 메시지 전문을 제한 없이 끝까지 읽고, `chat_messages`는 전체/여러 메시지를 앞부분만 끊어 조회)",
     "`search_items`(query, scope?: lorebook|regex|characters|modules)",
     "`list_items`(kind: lorebook|regex|personas|modules|chats|characters|chat_folders|character_folders|lorebook_folders|folders|config)",
     "`test_regex`(pattern, replacement, sample, flag?)",
@@ -228,7 +388,8 @@ export function formatToolCallSummary(call: HelperToolCall): { label: string; de
         lua: "Lua 스크립트",
         persona: "페르소나",
         module: "모듈",
-        chat_messages: "채팅 메시지",
+        chat_message: "채팅 메시지 전문",
+        chat_messages: "채팅 메시지 목록",
         config: "설정",
         settings: "설정",
       };
@@ -241,6 +402,9 @@ export function formatToolCallSummary(call: HelperToolCall): { label: string; de
       if (a.regexIndex !== undefined) parts.push(`#${Number(a.regexIndex) + 1}`);
       if (a.moduleIndex !== undefined) parts.push(`모듈 #${Number(a.moduleIndex) + 1}`);
       if (a.personaIndex !== undefined) parts.push(`#${Number(a.personaIndex) + 1}`);
+      if (a.messageIndex !== undefined || a.index !== undefined) {
+        parts.push(`메시지 #${Number(a.messageIndex ?? a.index) + 1}`);
+      }
       return {
         label: `${kindMap[k] || k || "항목"} 읽기`,
         detail: parts.join(" · "),
@@ -348,7 +512,7 @@ export async function executeReadTool(
   call: HelperToolCall,
   options: { allowFetchLog?: boolean } = {},
   unlocks: { skillIds: Set<string> } = { skillIds: new Set() },
-): Promise<{ tool: string; ok: boolean; label: string; result: Record<string, unknown> }> {
+): Promise<{ tool: string; ok: boolean; label: string; result: Record<string, unknown>; unbounded?: boolean }> {
   const tool = call.tool;
   const args = call.args || {};
   const label = describeToolCall(call);
@@ -681,7 +845,7 @@ export async function executeReadTool(
         const res = await readSafeConfigObject(reqKey);
         return { tool, ok: Boolean(res.ok), label, result: res };
       }
-      if (kind === "chat_messages" && active) {
+      if ((kind === "chat_message" || kind === "chat_messages") && active) {
         let targetChatId: string | null = null;
         if (args.chatIndex !== undefined) {
           const loaded = await loadHelperChatByIndex(active.chaId, Number(args.chatIndex));
@@ -692,13 +856,27 @@ export async function executeReadTool(
         }
         if (!targetChatId) return { tool, ok: false, label, result: { ok: false, error: "채팅을 찾을 수 없습니다." } };
         const allMsgs = await sql.message.list(targetChatId);
-        const limit = Math.max(1, Math.min(20, Number(args.limit ?? 10)));
-        const msgs = allMsgs.slice(-limit).map((m, i, arr) => ({
-          index: allMsgs.length - arr.length + i,
-          role: m.role,
-          data: String(m.data ?? "").slice(0, 1200),
-        }));
-        return { tool, ok: true, label, result: { ok: true, total: allMsgs.length, messages: msgs } };
+
+        const wantsSingleMessage =
+          kind === "chat_message" || args.messageIndex !== undefined || args.index !== undefined;
+        if (wantsSingleMessage) {
+          const singleRes = formatSingleChatMessageResult(allMsgs, args.messageIndex ?? args.index);
+          return {
+            tool,
+            ok: singleRes.ok,
+            label,
+            result: { ...singleRes },
+            unbounded: singleRes.ok,
+          };
+        }
+
+        const listRes = formatChatMessageListResult(allMsgs, {
+          limit: args.limit,
+          offset: args.offset ?? args.startIndex,
+          previewChars: args.previewChars,
+          all: args.all,
+        });
+        return { tool, ok: listRes.ok, label, result: { ...listRes } };
       }
       return { tool, ok: false, label, result: { ok: false, error: `지원하지 않는 read_item kind: ${kind}` } };
     }
@@ -752,6 +930,17 @@ export async function executeReadToolBatch(
   let usedChars = 0;
   for (let i = 0; i < runs.length; i++) {
     const run = runs[i];
+    if (run.unbounded && run.ok) {
+      let fullSerialized: string;
+      try {
+        fullSerialized = JSON.stringify(run.result, null, 2);
+      } catch {
+        fullSerialized = String(run.result.error ?? "결과 직렬화 오류");
+      }
+      blocks.push(`### [${i + 1}] ${run.tool} (${run.label}) — 성공\n${fullSerialized}`);
+      continue;
+    }
+
     let serialized = "";
     if (run.tool === "load_skill" && run.ok && typeof run.result.text === "string") {
       serialized = run.result.text;

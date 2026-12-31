@@ -1,7 +1,10 @@
 <script lang="ts">
     import { XIcon } from "@lucide/svelte";
     import { risuHelperStore } from "src/ts/risuHelper/helperStore.svelte";
-    import { MAX_CONTENT_CHAR_OPTIONS } from "src/ts/risuHelper/types";
+    import {
+        COMPACT_THRESHOLD_CHAR_OPTIONS,
+        MAX_CONTENT_CHAR_OPTIONS,
+    } from "src/ts/risuHelper/types";
 
     const s = $derived(risuHelperStore.settings);
 </script>
@@ -70,9 +73,31 @@
                 onchange={(e) => risuHelperStore.updateSettings({ timeoutSeconds: Number((e.currentTarget as HTMLInputElement).value) || 120 })}
             />
         </label>
+
+        <label class="flex flex-col gap-1 text-[11px] text-textcolor2">
+            <span>자동 세션 압축 기준</span>
+            <select
+                class="rounded-md bg-bgcolor border border-darkborderc px-2 py-1 text-textcolor text-xs disabled:opacity-45"
+                disabled={!s.autoCompact}
+                value={s.compactThresholdChars}
+                onchange={(e) => risuHelperStore.updateSettings({ compactThresholdChars: Number(e.currentTarget.value) })}
+            >
+                {#each COMPACT_THRESHOLD_CHAR_OPTIONS as opt (opt)}
+                    <option value={opt}>{opt.toLocaleString()}자 이상</option>
+                {/each}
+            </select>
+        </label>
     </div>
 
     <div class="flex flex-col gap-1 pt-1 text-[11px] text-textcolor2">
+        <label class="inline-flex items-center gap-2 min-h-[28px] cursor-pointer touch-manipulation">
+            <input
+                type="checkbox"
+                checked={s.autoCompact}
+                onchange={(e) => risuHelperStore.updateSettings({ autoCompact: e.currentTarget.checked })}
+            />
+            <span>대화 길어지면 자동 세션 압축 (요약 후 이전 대화 생략)</span>
+        </label>
         <label class="inline-flex items-center gap-2 min-h-[28px] cursor-pointer touch-manipulation">
             <input
                 type="checkbox"
