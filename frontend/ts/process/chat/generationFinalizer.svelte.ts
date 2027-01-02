@@ -1,6 +1,6 @@
+import { onBoundaryError } from "@risuai/protocol/boundaries/error.ts";
 import type { MessageGenerationInfo } from "@risuai/protocol/domain/database.ts";
 import type { character } from "@risuai/protocol/domain/legacy/character.ts";
-import { v4 } from "uuid";
 import { activeSelection } from "src/ts/storage/sql/activeSelection.svelte";
 import { getSqlStorage } from "src/ts/storage/sql/sqlStorageFactory";
 import { saveGenerationInfo } from "./saveGenerationInfo";
@@ -87,15 +87,12 @@ async function appendIgpResult(
     "emotion",
     abortSignal,
   );
-  const messages = await sql.message.list(chatId, { mode: "full" });
-  const lastMessage = messages.at(-1);
-  if (!lastMessage) return;
-  lastMessage.data += response;
-  if (!lastMessage.chatId) lastMessage.chatId = v4();
-  await sql.message.save(chatId, {
-    ...lastMessage,
-    position: messages.length - 1,
-  });
+  if (response.type !== "success") return;
+  const ids = await sql.message.list(chatId);
+  const lastId = ids.at(-1);
+  if (!lastId) return;
+  const { data } = await sql.message.read(lastId, "data");
+  await sql.message.update(lastId, { data: data + response.result });
 }
 
 export interface FinalizeChatGenerationOptions {
@@ -225,7 +222,11 @@ export async function finalizeChatGeneration(
       .then(({ enqueueAnswerIllustrations }) =>
         enqueueAnswerIllustrations(target, context),
       )
-      .catch((error) => console.error("Illustration scheduling failed", error));
+      .catch(
+        onBoundaryError((error) =>
+          console.error("Illustration scheduling failed", error),
+        ),
+      );
   }
   return true;
 }

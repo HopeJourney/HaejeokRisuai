@@ -1,3 +1,4 @@
+import { onBoundaryError } from "@risuai/protocol/boundaries/error.ts";
 import type {
   groupChat,
   Message,
@@ -65,6 +66,7 @@ async function prepareStreamingTarget(options: StreamingOptions) {
     }
   } else {
     const message: Message = {
+      illustrations: [],
       role: "char",
       data: "",
       saying: options.currentChar.chaId,
@@ -72,12 +74,16 @@ async function prepareStreamingTarget(options: StreamingOptions) {
       generationInfo: options.generationInfo,
       promptInfo: options.promptInfo,
       chatId: options.generationId,
+      name: "",
+      otherUser: false,
+      disabled: false,
+      isComment: false,
     };
     messages.push(message);
     const chatId = activeSelection.chatId ?? options.currentChat.id;
     if (chatId) {
       const sql = await getSqlStorage();
-      await sql.message.save(chatId, { ...message, position: msgIndex });
+      await sql.message.create(chatId, message);
     }
   }
 
@@ -122,9 +128,8 @@ async function applyResolvedInlay(
   if (asyncIndex === -1) return;
   messages[asyncIndex].data = resolved;
   if (target) {
-    await target.sql.message.save(target.chatId, {
-      ...messages[asyncIndex],
-      position: asyncIndex,
+    await target.sql.message.update(messages[asyncIndex].chatId, {
+      data: resolved,
     });
   }
 }
@@ -156,9 +161,8 @@ async function applyStreamingInlay(
   }
   const sql = await getSqlStorage();
   if (changed) {
-    await sql.message.save(chatId, {
-      ...outputMessage,
-      position: messageIndex,
+    await sql.message.update(outputMessage.chatId, {
+      data: outputMessage.data,
     });
   }
   if (!inlay.promise) return currentChat;
@@ -200,9 +204,11 @@ async function finalizeStreamingOutput(
       listenerChatId,
       messageSnapshot,
       currentChat.message,
-    ).catch((error) => {
-      console.error("[streaming] Failed to persist listener rewrites:", error);
-    });
+    ).catch(
+      onBoundaryError((error) => {
+        console.error("[streaming] Failed to persist listener rewrites:", error);
+      }),
+    );
   }
   const sql = await getSqlStorage();
   const ttsAutoSpeech = (await sql.setting.get("ttsAutoSpeech")) ?? false;
@@ -267,10 +273,11 @@ export async function processStreamingResponse(options: StreamingOptions) {
         stopReason: finishReason,
         truncated,
       };
-      const chatId = activeSelection.chatId ?? options.currentChat.id;
-      if (chatId) {
+      if (outputMsg.chatId) {
         const sql = await getSqlStorage();
-        await sql.message.save(chatId, { ...outputMsg, position: outputIdx });
+        await sql.message.update(outputMsg.chatId, {
+          generationInfo: outputMsg.generationInfo,
+        });
       }
     }
   }

@@ -57,14 +57,12 @@ type StreamResolverState = {
 };
 
 function parseStreamChunk(rawChunk: string): OpenAIStreamChunk | null {
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(rawChunk);
+    const result = openAIStreamChunkSchema.safeParse(JSON.parse(rawChunk));
+    return result.success ? result.data : null;
   } catch {
     return null;
   }
-  const result = openAIStreamChunkSchema.safeParse(parsed);
-  return result.success ? result.data : null;
 }
 
 function applyChoiceText(
@@ -359,14 +357,13 @@ export function getTranStream(
 }
 
 function parseStoredToolCalls(raw: string | undefined): ToolCall[] {
-  let parsed: unknown;
+  if (!raw) return [];
   try {
-    parsed = JSON.parse(raw || "{}");
+    const result = storedToolCallsSchema.safeParse(JSON.parse(raw));
+    return normalizeStoredToolCalls(result.success ? result.data : null);
   } catch {
     return [];
   }
-  const result = storedToolCallsSchema.safeParse(parsed ?? {});
-  return normalizeStoredToolCalls(result.success ? result.data : null);
 }
 
 function extractThoughts(text: string): {

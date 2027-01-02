@@ -4,7 +4,7 @@ import type { OpenAIChat } from "@risuai/chat-core/types.ts";
 import type { loreBook } from "@risuai/protocol/domain/legacy/lorebook.ts";
 import {
   PRESET_SETTING_KEYS,
-  createPresetSettings,
+  presetSchema,
   type PresetSettings,
 } from "@risuai/protocol/domain/presetSchema.ts";
 import type { ISqlStorage } from "@risuai/storage-core/sqlStorage";
@@ -211,7 +211,7 @@ async function loadActivePreset(sql: ISqlStorage): Promise<PresetSettings> {
     const first = await sql.preset.list({ offset: 0, limit: 1 });
     targetId = first.at(0)?.id ?? null;
   }
-  if (!targetId) return createPresetSettings();
+  if (!targetId) return presetSchema.parse({});
   const raw = await sql.preset.read(
     targetId,
     "id",
@@ -220,7 +220,7 @@ async function loadActivePreset(sql: ISqlStorage): Promise<PresetSettings> {
     "image",
     ...PRESET_SETTING_KEYS,
   );
-  return createPresetSettings(raw);
+  return presetSchema.parse(raw);
 }
 
 function collectStaticPromptTexts(

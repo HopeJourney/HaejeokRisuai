@@ -16,8 +16,7 @@ const fullChatItemSchema = z.object({
 const fullChatSchema = z.union([
   z.array(fullChatItemSchema),
   z
-    .record(z.string(), z.unknown())
-    .refine((obj) => Object.keys(obj).length === 0)
+    .strictObject({})
     .transform(
       (): Array<{ role: "user" | "char"; data?: string; chatId?: string }> =>
         [],
@@ -61,10 +60,13 @@ export const setFullChatMainApi: ScriptingApiDefinition = {
         }
       }
 
-      ctx.state.chat.message = realValue.map((v) => {
-        const existing = v.chatId ? byChatId.get(v.chatId) : undefined;
-        if (existing && v.chatId) {
-          byChatId.delete(v.chatId);
+      const previousMessages = ctx.state.chat.message;
+      ctx.state.chat.message = realValue.map((v, index) => {
+        const existing = v.chatId
+          ? byChatId.get(v.chatId)
+          : previousMessages.at(index);
+        if (existing) {
+          if (v.chatId) byChatId.delete(v.chatId);
           return {
             ...existing,
             role: v.role,
@@ -72,8 +74,18 @@ export const setFullChatMainApi: ScriptingApiDefinition = {
           };
         }
         return {
+          chatId: v.chatId || crypto.randomUUID(),
+          illustrations: [],
           role: v.role,
           data: v.data ?? "",
+          saying: "",
+          time: Date.now(),
+          generationInfo: {},
+          promptInfo: {},
+          name: "",
+          otherUser: false,
+          disabled: false,
+          isComment: false,
         };
       });
       ctx.state.messagesMutated = true;

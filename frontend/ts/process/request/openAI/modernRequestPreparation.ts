@@ -1,4 +1,3 @@
-import { z } from "zod";
 import { getSqlStorage } from "src/ts/storage/sql/sqlStorageFactory";
 import {
   applyOpenAIPostParameterBodyPolicies,
@@ -7,6 +6,8 @@ import {
   resolveOpenAIRequestEndpoint,
   resolveOpenAIRequestModel,
   shouldUseOpenAIFlexProcessing,
+  type OpenAIResponseJsonSchema,
+  type OpenAIToolDefinition,
 } from "@risuai/chat-core/openAIProvider.ts";
 
 import { LLMFlags, LLMProvider } from "src/ts/model/modellist";
@@ -32,12 +33,15 @@ import {
   applyParameters,
   getAdditionalParameters,
 } from "../shared";
+import {
+  openAIResponseJsonSchemaResultSchema,
+  toolParameterSchema,
+} from "./schemas";
 import { getLocalNetworkRequestOptions, readPresetFields } from "./shared";
 import {
   applyGPT56ChatCachePoints,
   getGPT56PromptCacheKey,
 } from "./promptCache";
-import type { JsonValue } from "@risuai/protocol/json.ts";
 import type { OpenAIChatExtra, OpenAIRequestBody } from "./types";
 import type { LocalNetworkRequestOptions } from "./shared";
 
@@ -194,14 +198,16 @@ async function buildInstructPrompt(
 async function buildResponseJsonSchema(
   arg: RequestDataArgumentExtended,
   preset: ModernRequestConfig["preset"],
-): Promise<unknown> {
+): Promise<OpenAIResponseJsonSchema | undefined> {
   const enabled = (preset?.jsonSchemaEnabled ?? false) || Boolean(arg.schema);
   if (!enabled || arg.modelInfo.flags.includes(LLMFlags.noStructuredOutput)) {
     return undefined;
   }
-  return await getOpenAIJSONSchema(
-    arg.schema,
-    await resolveRequestParserContext(arg),
+  return openAIResponseJsonSchemaResultSchema.parse(
+    await getOpenAIJSONSchema(
+      arg.schema,
+      await resolveRequestParserContext(arg),
+    ),
   );
 }
 
@@ -235,7 +241,7 @@ async function buildPrePolicyBody(
   };
   const instructPrompt = await buildInstructPrompt(arg, preset);
   const responseJsonSchema = await buildResponseJsonSchema(arg, preset);
-  const policies = applyOpenAIPreParameterBodyPolicies(initialBody, {
+  applyOpenAIPreParameterBodyPolicies(initialBody, {
     useCompletionTokens: arg.modelInfo.flags.includes(
       LLMFlags.OAICompletionTokens,
     ),
@@ -248,7 +254,7 @@ async function buildPrePolicyBody(
     openRouterProvider: preset?.openrouterProvider,
     instructPrompt,
   });
-  const mergedBody: OpenAIRequestBody = { ...initialBody, ...policies };
+  const mergedBody: OpenAIRequestBody = { ...initialBody };
   if (Array.isArray(mergedBody.messages)) {
     const modelName = mergedBody.model ?? "";
     const cachedMessages = applyGPT56ChatCachePoints(
@@ -268,25 +274,16 @@ async function buildPrePolicyBody(
   return mergedBody;
 }
 
-type OpenAIToolDefinitionDraft = {
-  type: "function";
-  function: {
-    name: string;
-    description: string;
-    parameters: JsonValue;
-  };
-};
-
 function buildToolDefinitions(
   arg: RequestDataArgumentExtended,
-): OpenAIToolDefinitionDraft[] | undefined {
+): OpenAIToolDefinition[] | undefined {
   if (!arg.tools || arg.tools.length === 0) return undefined;
   return arg.tools.map((tool) => ({
     type: "function",
     function: {
       name: tool.name,
       description: tool.description,
-      parameters: z.json().parse(simplifySchema(tool.inputSchema)),
+      parameters: toolParameterSchema.parse(simplifySchema(tool.inputSchema)),
     },
   }));
 }
@@ -360,7 +357,7 @@ async function applyPostPolicies(
     body,
     buildPostPolicyOptions(arg, config, inlayImageSupported),
   );
-  return { body: { ...body, ...postPolicies.body }, error: postPolicies.error };
+  return { body, error: postPolicies.error };
 }
 
 async function buildModernRequestBody(

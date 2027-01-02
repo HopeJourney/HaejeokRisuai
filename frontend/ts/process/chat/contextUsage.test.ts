@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createPresetSettings } from "@risuai/protocol/domain/presetSchema.ts";
+import { presetSchema } from "@risuai/protocol/domain/presetSchema.ts";
 import {
   adjustBreakdownForTrimmedPlan,
   buildContextUsageSegments,
@@ -53,7 +53,7 @@ function createSystemMergeTemplateContext() {
     chatTarget: { characterId: "char-1", chatId: "chat-1" },
     generation: { suppressTriggers: true },
     runtime: {
-      preset: createPresetSettings({ aiModel: "claude-3-5-sonnet" }),
+      preset: presetSchema.parse({ aiModel: "claude-3-5-sonnet" }),
       jailbreakToggle: false,
       chainOfThought: false,
       additionalPrompt: "",

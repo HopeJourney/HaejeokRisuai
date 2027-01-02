@@ -1,15 +1,16 @@
+import { insertOrdered, type CreateRows, type WriteTables } from "../../common/writes/records.ts";
 import { sql } from "kysely";
-import { randomUUID } from "node:crypto";
 import {
   Preset,
   type PresetFields,
   type PresetUpdate,
 } from "../../../shared/protocol/domain/preset.ts";
-import type { JsonObject } from "../../../shared/protocol/json.ts";
+import type { botPreset } from "../../../shared/protocol/domain/database.ts";
+import type { StoredBotPresetData } from "../../common/domainSchemas.ts";
 import { PostgresPayloadError } from "../../common/storageErrors.ts";
 import * as presetUtils from "../utils/preset.ts";
 import { beginRevision, lockStorageRevision } from "../utils/revision.ts";
-import { type ISqlStorageDomain, namespaceLogger, type PostgresDomainContext } from "./shared.ts";
+import { writeBatch, type ISqlStorageDomain, namespaceLogger, type PostgresDomainContext } from "./shared.ts";
 
 const presetLog = namespaceLogger("preset");
 
@@ -36,28 +37,28 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
     }
     if (plan.includeName) {
       query = query
-        .select(["bp.name", sql<unknown>`CASE WHEN bp.name = '' AND bp.data ? 'name' THEN bp.data -> 'name' END`.as("__name_data")])
+        .select(["bp.name", sql<string | null>`CASE WHEN bp.name = '' AND bp.data ? 'name' THEN bp.data -> 'name' END`.as("__name_data")])
         .$castTo<presetUtils.PresetQueryRow>();
     }
     if (plan.includeImage) {
       query = query
-        .select(["bp.image", sql<unknown>`CASE WHEN bp.image = '' AND bp.data ? 'image' THEN bp.data -> 'image' END`.as("__image_data")])
+        .select(["bp.image", sql<string | null>`CASE WHEN bp.image = '' AND bp.data ? 'image' THEN bp.data -> 'image' END`.as("__image_data")])
         .$castTo<presetUtils.PresetQueryRow>();
     }
     if (plan.includeApiType) {
       query = query
-        .select(["bp.api_type", sql<unknown>`CASE WHEN bp.api_type = '' AND bp.data ? 'apiType' THEN bp.data -> 'apiType' END`.as("__api_type_data")])
+        .select(["bp.api_type", sql<string | null>`CASE WHEN bp.api_type = '' AND bp.data ? 'apiType' THEN bp.data -> 'apiType' END`.as("__api_type_data")])
         .$castTo<presetUtils.PresetQueryRow>();
     }
     if (plan.includeAiModel) {
       query = query
-        .select(["bp.ai_model", sql<unknown>`CASE WHEN bp.ai_model = '' AND bp.data ? 'aiModel' THEN bp.data -> 'aiModel' END`.as("__ai_model_data")])
+        .select(["bp.ai_model", sql<string | null>`CASE WHEN bp.ai_model = '' AND bp.data ? 'aiModel' THEN bp.data -> 'aiModel' END`.as("__ai_model_data")])
         .$castTo<presetUtils.PresetQueryRow>();
     }
     if (plan.jsonKeys.length > 0) {
       query = query
         .select(
-          sql<JsonObject>`(
+          sql<StoredBotPresetData>`(
             SELECT coalesce(jsonb_object_agg(k, bp.data -> k), '{}'::jsonb)
             FROM unnest(${plan.jsonKeys}::text[]) AS k
             WHERE bp.data ? k
@@ -145,13 +146,15 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
       id,
       patchKeys: Object.keys(patch),
     });
-    const parsed = presetUtils.parseUpdatePatch(patch);
-    if (parsed.setEntries.length === 0 && parsed.clearedKeys.length === 0) {
+    const { id: suppliedId, position, ...fields } = patch;
+    if (suppliedId !== undefined && suppliedId !== id) throw new Error("Preset ID mismatch");
+    const parsed = presetUtils.parseUpdatePatch(fields);
+    if (position === undefined && parsed.setEntries.length === 0 && parsed.clearedKeys.length === 0) {
       presetLog.debug("preset.update skipped: empty patch", { id });
       return;
     }
 
-    const revision = await this.ctx.db.transaction().execute(async (trx) => {
+    await this.ctx.db.transaction().execute(async (trx) => {
       await lockStorageRevision(trx);
 
       const existing = await trx
@@ -167,21 +170,20 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
 
       const next = presetUtils.applyPresetPatch(existing.data, parsed);
 
-      const nextRevision = await beginRevision(trx, "preset:update");
+      await beginRevision(trx, "preset:update");
 
       await trx
         .updateTable("system.bot_presets")
         .set({
           ...next.columnUpdates,
-          data: next.serializedData,
+          position,
+          data: sql<botPreset>`${next.serializedData}::jsonb`,
           content_hash: next.contentHash,
           updated_at: sql`now()`,
         })
         .where("preset_id", "=", id)
         .execute();
-      return nextRevision;
     });
-    this.ctx.setCurrentRevision(revision);
     presetLog.debug("preset.update done", {
       id,
       ms: Date.now() - startedAt,
@@ -192,49 +194,38 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
    * Creates a new preset.
    * 새 프리셋을 생성한다.
    */
-  async create(name: string): Promise<Preset> {
-    const startedAt = Date.now();
-    presetLog.debug("preset.create start", { name });
-    presetUtils.validateCreateName(name);
+  async create(name: string, initial?: PresetUpdate): Promise<Preset> {
+    const id = initial?.id ?? crypto.randomUUID();
+    await this.createMany([{ ...initial, name, id }]);
+    return this.ref(id);
+  }
 
-    const id = randomUUID();
-    const record = presetUtils.buildInitialPresetRecord(name);
-
-    const revision = await this.ctx.db.transaction().execute(async (trx) => {
-      await lockStorageRevision(trx);
-
-      const maxRow = await trx
-        .selectFrom("system.bot_presets")
-        .select((eb) => eb.fn.max<number>("position").as("maxPosition"))
-        .executeTakeFirstOrThrow();
-      const nextPosition = (Number.isFinite(maxRow.maxPosition) ? maxRow.maxPosition : -1) + 1;
-
-      const nextRevision = await beginRevision(trx, "preset:create");
-
-      await trx
+  /** Creates records under a single revision. 단일 리비전에서 레코드를 일괄 생성한다. */
+  async createMany(rows: CreateRows<"preset">): Promise<void> {
+    if (rows.length === 0) return;
+    await writeBatch(this.ctx, "preset:create", async trx => {
+      await insertOrdered(trx.$pickTables<keyof WriteTables>(), "system.bot_presets", rows,
+        async ({ id = crypto.randomUUID(), ...fields }, position) => {
+          presetUtils.validateCreateName(fields.name);
+          const record = await presetUtils.buildInitialPresetRecord(fields);
+          await trx
         .insertInto("system.bot_presets")
         .values({
           preset_id: id,
-          position: nextPosition,
+          position,
           name: record.nameColumn,
           image: record.imageColumn,
           api_type: record.apiTypeColumn,
           ai_model: record.aiModelColumn,
-          data: record.serializedData,
+          data: sql<botPreset>`${record.serializedData}::jsonb`,
           content_hash: record.contentHash,
           updated_at: sql`now()`,
         })
         .execute();
-      return nextRevision;
+        });
     });
-    this.ctx.setCurrentRevision(revision);
-
-    presetLog.debug("preset.create done", {
-      id,
-      ms: Date.now() - startedAt,
-    });
-    return this.ref(id);
   }
+
 
   /**
    * Deletes a preset.
@@ -243,7 +234,7 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
   async delete(id: string): Promise<void> {
     const startedAt = Date.now();
     presetLog.debug("preset.delete start", { id });
-    const revision = await this.ctx.db.transaction().execute(async (trx) => {
+    await this.ctx.db.transaction().execute(async (trx) => {
       await lockStorageRevision(trx);
 
       const existing = await trx
@@ -262,7 +253,7 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
         .executeTakeFirstOrThrow();
       const maxPosition = Number.isFinite(maxRow.maxPosition) ? maxRow.maxPosition : existing.position;
 
-      const nextRevision = await beginRevision(trx, "preset:delete");
+      await beginRevision(trx, "preset:delete");
 
       await trx
         .deleteFrom("system.bot_presets")
@@ -292,9 +283,7 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
       if (activeId === id) {
         await presetUtils.clearActivePresetId(trx);
       }
-      return nextRevision;
     });
-    this.ctx.setCurrentRevision(revision);
     presetLog.debug("preset.delete done", {
       id,
       ms: Date.now() - startedAt,
@@ -373,7 +362,7 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
     const startedAt = Date.now();
     presetLog.debug("preset.move start", { id, position });
 
-    const revision = await this.ctx.db.transaction().execute(async (trx) => {
+    await this.ctx.db.transaction().execute(async (trx) => {
       await lockStorageRevision(trx);
 
       const current = await trx
@@ -382,7 +371,9 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
         .where("preset_id", "=", id)
         .executeTakeFirst();
 
-      if (!current) throw new Error(`Preset not found: ${id}`);
+      if (!current) {
+        throw new Error(`Preset not found: ${id}`);
+      }
 
       const maxRow = await trx
         .selectFrom("system.bot_presets")
@@ -391,11 +382,15 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
       const maxPosition = Number.isFinite(maxRow.maxPosition) ? maxRow.maxPosition : -1;
 
       if (position > maxPosition) {
-        throw new PostgresPayloadError(`Invalid position: must not exceed ${maxPosition}`);
+        throw new PostgresPayloadError(
+          `Invalid position: must not exceed ${maxPosition}`,
+        );
       }
-      if (position === current.position) return undefined;
+      if (position === current.position) {
+        return;
+      }
 
-      const nextRevision = await beginRevision(trx, "preset:move");
+      await beginRevision(trx, "preset:move");
 
       const minAffected = Math.min(current.position, position);
       const maxAffected = Math.max(current.position, position);
@@ -404,7 +399,9 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
 
       await trx
         .updateTable("system.bot_presets")
-        .set((eb) => ({ position: eb("position", "+", offset) }))
+        .set((eb) => ({
+          position: eb("position", "+", offset),
+        }))
         .where("position", ">=", minAffected)
         .where("position", "<=", maxAffected)
         .execute();
@@ -422,9 +419,7 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
         .where("position", ">=", minAffected + offset)
         .where("position", "<=", maxAffected + offset)
         .execute();
-      return nextRevision;
     });
-    if (revision !== undefined) this.ctx.setCurrentRevision(revision);
     presetLog.debug("preset.move done", {
       id,
       position,
@@ -469,7 +464,7 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
     set: async (id: string): Promise<void> => {
       const startedAt = Date.now();
       presetLog.debug("preset.active.set start", { id });
-      const revision = await this.ctx.db.transaction().execute(async (trx) => {
+      await this.ctx.db.transaction().execute(async (trx) => {
         await lockStorageRevision(trx);
 
         const existing = await trx
@@ -482,11 +477,9 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
           throw new Error(`Preset not found: ${id}`);
         }
 
-        const nextRevision = await beginRevision(trx, "preset:active");
+        await beginRevision(trx, "preset:active");
         await presetUtils.writeActivePresetId(trx, id);
-        return nextRevision;
       });
-      this.ctx.setCurrentRevision(revision);
       presetLog.debug("preset.active.set done", {
         id,
         ms: Date.now() - startedAt,

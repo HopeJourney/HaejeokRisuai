@@ -1,3 +1,4 @@
+import { onBoundaryError } from "@risuai/protocol/boundaries/error.ts";
 import { SvelteMap } from "svelte/reactivity";
 import { loadChatVarTarget } from "../../parser/chatVar.svelte";
 import { readNote } from "../../chat/authorNote";
@@ -14,8 +15,7 @@ import {
 } from "@risuai/protocol/domain/groupChat.ts";
 import type { character } from "@risuai/protocol/domain/legacy/character.ts";
 import { changeToPreset } from "../../storage/presets/presetService";
-import { PRESET_SETTING_KEYS, createPresetSettings } from "@risuai/protocol/domain/presetSchema.ts";
-import type { PresetFields } from "@risuai/protocol/domain/preset.ts";
+import { PRESET_SETTING_KEYS, presetSchema } from "@risuai/protocol/domain/presetSchema.ts";
 import type { ISqlStorage } from "@risuai/storage-core/sqlStorage";
 import {
   activeSelection,
@@ -26,6 +26,7 @@ import {
   getSqlStorage,
   hasSqlStorage,
 } from "src/ts/storage/sql/sqlStorageFactory";
+import { loadChatMessages } from "src/ts/storage/sql/messagePersistence";
 import { alertToast } from "../../gui/alert";
 import * as m from "src/paraglide/messages";
 import { ChatTokenizer } from "../../tokenizer/tokenizer";
@@ -39,7 +40,8 @@ import { v4 } from "uuid";
 import { selectGroupGenerationOrder } from "@risuai/chat-core/group.ts";
 import { risuChatParser } from "../scripts/scripts";
 import { getModuleToggles } from "../modules/modules";
-import { loadChatMessages } from "../coldstorage/coldstorage.svelte";
+import { pluginV2 } from "../../plugins/plugins.svelte";
+import { preLoadChat } from "../coldstorage/coldstorage.svelte";
 import { setChatProcessStage } from "./runtimeState";
 import {
   connectionOpen,
@@ -52,18 +54,6 @@ import type { ChatExecutionTarget } from "src/ts/process/request/requestContract
 import { toLegacyCharacter } from "../../plugins/legacyObjects";
 
 type Chat = ChatFields & { message: Message[] };
-
-function textOr(value: unknown, fallback: string): string {
-  return typeof value === "string" ? value : fallback;
-}
-
-const ALL_PRESET_READ_KEYS: [keyof PresetFields, ...(keyof PresetFields)[]] = [
-  "id",
-  "position",
-  "name",
-  "image",
-  ...PRESET_SETTING_KEYS,
-];
 
 async function listPresetSummaries(storage?: ISqlStorage) {
   const sql = storage ?? (await getSqlStorage());
@@ -79,10 +69,10 @@ async function listPresetSummaries(storage?: ISqlStorage) {
   return rows.map((row) => ({
     id: row.id,
     position: row.position,
-    name: textOr(row.name, ""),
-    image: textOr(row.image, ""),
-    apiType: textOr(row.apiType, ""),
-    aiModel: textOr(row.aiModel, ""),
+    name: row.name,
+    image: row.image ?? "",
+    apiType: row.apiType,
+    aiModel: row.aiModel,
     hash: "",
   }));
 }
@@ -100,15 +90,20 @@ async function loadActivePreset(storage?: ISqlStorage) {
       id: null,
       name: "",
       image: "",
-      settings: createPresetSettings(),
+      settings: presetSchema.parse({}),
     };
   }
-  const raw = await sql.preset.read(targetId, ...ALL_PRESET_READ_KEYS);
+  const { name, image, ...settings } = await sql.preset.read(
+    targetId,
+    "name",
+    "image",
+    ...PRESET_SETTING_KEYS,
+  );
   return {
     id: targetId,
-    name: textOr(raw.name, ""),
-    image: textOr(raw.image, ""),
-    settings: createPresetSettings(raw),
+    name: name,
+    image: image ?? "",
+    settings,
   };
 }
 
@@ -310,13 +305,13 @@ function buildPromptInfo(
       return [{ key: toggleValue, value: selected ?? "" }];
     }
     if (toggle.type === "text") {
-      return [{ key: toggleValue, value: textOr(raw, "") }];
+      return [{ key: toggleValue, value: raw }];
     }
 
     return raw === "1" ? [{ key: toggleValue, value: "ON" }] : [];
   });
   return {
-    promptName: textOr(preset.name, ""),
+    promptName: preset.name,
     promptToggles,
   };
 }
@@ -392,8 +387,10 @@ function touchInteraction(
     room.type === "group"
       ? sql.group.update(characterId, { lastInteraction: timestamp })
       : sql.character.update(characterId, { lastInteraction: timestamp });
-  void touch.catch((error) =>
-    console.error("[session] Failed to touch interaction:", error),
+  void touch.catch(
+    onBoundaryError((error) =>
+      console.error("[session] Failed to touch interaction:", error),
+    ),
   );
 }
 
@@ -404,22 +401,26 @@ async function loadSelectedChat(options: PrepareChatSessionOptions) {
   const chatId = activeSelection.chatId;
   if (!characterId || !chatId) return null;
 
-  const [room, selectedChar, chatList] = await Promise.all([
-    loadRoom(sql, characterId),
-    findCharacterIndexbyId(characterId),
-    sql.chat.list(characterId),
-  ]);
+  const room = await loadRoom(sql, characterId);
   if (!room) return null;
 
+  const selectedChar = await findCharacterIndexbyId(characterId);
   options.errorContext.selectedChar = selectedChar;
   touchInteraction(sql, room, characterId);
+  const chatList = await sql.chat.list(characterId);
   const selectedChat = chatList.findIndex((item) => item.id === chatId);
   if (selectedChat === -1) return null;
   options.errorContext.selectedChat = selectedChat;
-  const messages = await loadChatMessages(chatId, "full");
-  const chatFields = await sql.chat.read(chatId, ...CHAT_READ_KEYS);
+  await preLoadChat({
+    full: true,
+    generation: pluginV2.chatOutput.size === 0,
+  });
+  const [chatFields, messages] = await Promise.all([
+    sql.chat.read(chatId, ...CHAT_READ_KEYS),
+    loadChatMessages(sql, chatId),
+  ]);
   for (const message of messages) {
-    message.chatId ??= v4();
+    message.chatId ||= v4();
   }
 
   return {
@@ -522,10 +523,7 @@ async function buildReadySession(
     {
       character: currentChar,
       chat: currentChat,
-      templateDefaultVariables: textOr(
-        preset.settings.templateDefaultVariables,
-        "",
-      ),
+      templateDefaultVariables: preset.settings.templateDefaultVariables,
     },
   );
   const chatTargetWithNote = await runCurrentChatVariables(
@@ -564,14 +562,17 @@ export async function prepareChatSession(
   if (!selection) return { status: "done", result: false };
 
   const sql = await getSqlStorage();
-  const [preset, settings, findCharacter] = await Promise.all([
+  const [preset, settings] = await Promise.all([
     loadActivePreset(sql),
     sql.setting.getMany(["promptInfoInsideChat", "globalChatVariables"]),
-    createCharacterLookup(selection.nowChatroom, sql),
   ]);
   const calculatedChatTokens = preset.settings.aiModel.startsWith("gpt")
     ? 5
     : 3;
+  const findCharacter = await createCharacterLookup(
+    selection.nowChatroom,
+    sql,
+  );
   const groupContext: GroupRunContext = {
     options,
     room: selection.nowChatroom,
@@ -581,9 +582,7 @@ export async function prepareChatSession(
   };
   const speaker = await resolveCurrentCharacter(groupContext);
   if (speaker.status === "done") return speaker;
-  const moduleToggles = settings.promptInfoInsideChat
-    ? await getModuleToggles(selection.nowChatroom)
-    : "";
+  const moduleToggles = await getModuleToggles(selection.nowChatroom);
   return buildReadySession({
     options,
     selection,

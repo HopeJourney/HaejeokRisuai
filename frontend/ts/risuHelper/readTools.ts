@@ -6,6 +6,7 @@
 
 import type { SettingFields } from "@risuai/protocol/domain/setting.ts";
 import { activeSelection } from "../storage/sql/activeSelection.svelte";
+import { loadChatMessages } from "../storage/sql/messagePersistence";
 import { getSqlStorage } from "../storage/sql/sqlStorageFactory";
 import { KNOWLEDGE_SECTIONS } from "./knowledge";
 import { extractLuaFromTriggers, type NativeHelperAdapter } from "./nativeAdapter";
@@ -855,7 +856,7 @@ export async function executeReadTool(
           targetChatId = curChat?.chatId ?? null;
         }
         if (!targetChatId) return { tool, ok: false, label, result: { ok: false, error: "채팅을 찾을 수 없습니다." } };
-        const allMsgs = await sql.message.list(targetChatId);
+        const allMsgs = await loadChatMessages(sql, targetChatId);
 
         const wantsSingleMessage =
           kind === "chat_message" || args.messageIndex !== undefined || args.index !== undefined;

@@ -1,28 +1,30 @@
 import type { MultiModal, OpenAIChat } from "@risuai/chat-core/types.ts";
-import type { JsonValue } from "@risuai/protocol/json.ts";
-
-export type PromptCacheBreakpoint = {
-  mode: "explicit";
-};
+import type {
+  OpenAIJsonSchemaResponseFormat,
+  OpenAIThinkingConfig,
+  OpenAIToolDefinition,
+} from "@risuai/chat-core/openAIProvider.ts";
+import type {
+  ResponseAnnotation,
+  ResponseReasoningValue,
+  ToolParameters,
+} from "./schemas";
 
 export type ResponseInputItem = {
   content: (
     | {
         type: "input_text";
         text: string;
-        prompt_cache_breakpoint?: PromptCacheBreakpoint;
       }
     | {
         detail: "high" | "low" | "auto";
         type: "input_image";
         image_url: string;
-        prompt_cache_breakpoint?: PromptCacheBreakpoint;
       }
     | {
         type: "input_file";
         file_data: string;
         filename?: string;
-        prompt_cache_breakpoint?: PromptCacheBreakpoint;
       }
   )[];
   role: "user" | "system" | "developer";
@@ -32,7 +34,7 @@ export type ResponseOutputContent =
   | {
       type: "output_text";
       text: string;
-      annotations: JsonValue[];
+      annotations: ResponseAnnotation[];
     }
   | {
       type: "refusal";
@@ -65,8 +67,8 @@ export type ResponseReasoningItem = {
   type: "reasoning";
   id?: string;
   status?: string;
-  summary?: JsonValue;
-  content?: JsonValue;
+  summary?: ResponseReasoningValue | null;
+  content?: ResponseReasoningValue | null;
   text?: string;
   summary_text?: string;
   reasoning_text?: string;
@@ -83,7 +85,6 @@ export type ResponseItem =
 type TextContents = {
   type: "text";
   text: string;
-  prompt_cache_breakpoint?: PromptCacheBreakpoint;
 };
 
 type ImageContents = {
@@ -92,7 +93,6 @@ type ImageContents = {
     url: string;
     detail: string;
   };
-  prompt_cache_breakpoint?: PromptCacheBreakpoint;
 };
 
 export type Contents = TextContents | ImageContents;
@@ -129,7 +129,7 @@ export type OpenAIChatExtra = {
   function?: {
     name: string;
     description?: string;
-    parameters: JsonValue;
+    parameters: ToolParameters;
     strict: boolean;
   };
   tool_call_id?: string;
@@ -143,10 +143,9 @@ export type OpenAIRequestBody = {
   max_completion_tokens?: number;
   logit_bias?: Record<number, number>;
   stream?: boolean;
-  service_tier?: string;
-  tools?: JsonValue;
-  thinking?: JsonValue;
-  reasoning_effort?: string;
   prompt_cache_key?: string;
-  response_format?: JsonValue;
+  service_tier?: string;
+  tools?: OpenAIToolDefinition[];
+  thinking?: OpenAIThinkingConfig;
+  response_format?: OpenAIJsonSchemaResponseFormat;
 };

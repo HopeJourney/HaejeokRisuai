@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { rawTriggerScriptSchema } from "@risuai/protocol/domain/triggerSchema.ts";
 import type { OpenAIChat } from "@risuai/chat-core/types.ts";
 import type { triggerscript } from "@risuai/protocol/domain/database.ts";
 import type { ChatExecutionTarget } from "src/ts/process/request/requestContracts";
@@ -14,77 +14,8 @@ import {
   loadActiveScriptingCharacter,
 } from "./helpers";
 import { runScripted } from "./index";
-import type { Chat } from "./types";
-
-const nullishOpt = <T extends z.ZodType>(schema: T) =>
-  schema
-    .nullable()
-    .transform((v) => v ?? undefined)
-    .optional();
-
-const rawTriggerEffectSchema = z.looseObject({
-  type: z.string(),
-  code: nullishOpt(z.string()),
-});
-
-const rawTriggerSchema = z.looseObject({
-  effect: nullishOpt(z.array(rawTriggerEffectSchema)),
-  lowLevelAccess: nullishOpt(z.boolean()),
-  subModel: nullishOpt(z.string()),
-  sourceModuleId: nullishOpt(z.string()),
-  sandboxOwnerModuleIds: nullishOpt(z.array(z.string())),
-  sandboxGroupId: nullishOpt(z.string()),
-  sandboxInstanceId: nullishOpt(z.string()),
-  sandboxModuleIds: nullishOpt(z.array(z.string())),
-});
-
-const luaStringArraySchema = z
-  .union([
-    z.array(z.string()),
-    z
-      .record(z.string(), z.unknown())
-      .refine((obj) => Object.keys(obj).length === 0)
-      .transform((): string[] => []),
-  ])
-  .nullable()
-  .transform((v) => v ?? undefined)
-  .optional();
-
-const luaMultimodalSchema = z.object({
-  type: z.enum(["image", "video", "audio", "signature"]),
-  base64: z.string(),
-  height: z.number().optional(),
-  width: z.number().optional(),
-});
-
-const luaChatMessageSchema = z.object({
-  role: z.enum(["system", "user", "assistant", "function"]),
-  content: z.string(),
-  memo: nullishOpt(z.string()),
-  name: nullishOpt(z.string()),
-  removable: nullishOpt(z.boolean()),
-  attr: luaStringArraySchema,
-  thoughts: luaStringArraySchema,
-  multimodals: z
-    .union([
-      z.array(luaMultimodalSchema),
-      z
-        .record(z.string(), z.unknown())
-        .refine((obj) => Object.keys(obj).length === 0)
-        .transform(
-          (): Array<z.infer<typeof luaMultimodalSchema>> => [],
-        ),
-    ])
-    .nullable()
-    .transform((v) => v ?? undefined)
-    .optional(),
-  cachePoint: nullishOpt(z.boolean()),
-});
-
-const editResultSchema = z.union([
-  z.string(),
-  z.array(luaChatMessageSchema),
-]);
+import type { LuaHandlerResult } from "./runHelpers";
+import type { Chat, ScriptMeta } from "./types";
 
 type RunnableTrigger = {
   effect?: Array<{ type?: string; code?: string }>;
@@ -108,7 +39,7 @@ type TriggerInvocation = {
   char: TriggerCharacter;
   chat?: Chat;
   chatTarget?: ChatExecutionTarget;
-  meta?: object;
+  meta?: ScriptMeta;
 };
 
 
@@ -122,12 +53,12 @@ type TriggerInvocation = {
  */
 function applyEditResult(
   current: string | OpenAIChat[],
-  result: unknown,
+  result: LuaHandlerResult,
 ): string | OpenAIChat[] {
-  if (result === undefined || result === null) return current;
-  if (typeof result === "string") return result;
-  const parsed = editResultSchema.safeParse(result);
-  return parsed.success ? parsed.data : current;
+  if (result === undefined || result === null || typeof result === "boolean") {
+    return current;
+  }
+  return result;
 }
 
 /**
@@ -171,8 +102,7 @@ function parseRawTriggerString(
   }
   let parsed: RunnableTrigger | null = null;
   try {
-    const json: unknown = JSON.parse(raw);
-    const checked = rawTriggerSchema.safeParse(json);
+    const checked = rawTriggerScriptSchema.safeParse(JSON.parse(raw));
     if (checked.success) parsed = { ...checked.data, lowLevelAccess };
   } catch {
     parsed = null;
@@ -195,7 +125,7 @@ function parseRawTriggerObject(
     : existing?.lowLevelFalse;
   if (cached !== undefined) return cached;
 
-  const checked = rawTriggerSchema.safeParse(raw);
+  const checked = rawTriggerScriptSchema.safeParse(raw);
   const parsed = checked.success ? { ...checked.data, lowLevelAccess } : null;
   const entry = existing ?? {};
   if (lowLevelAccess) entry.lowLevelTrue = parsed;
@@ -215,7 +145,7 @@ function parseRawTriggerObject(
  * @returns Parsed runnable trigger, or null when invalid. 해석된 실행 가능 트리거, 유효하지 않으면 null.
  */
 function parseRawTrigger(
-  raw: unknown,
+  raw: string | object | null | undefined,
   lowLevelAccess: boolean,
 ): RunnableTrigger | null {
   if (typeof raw === "string") return parseRawTriggerString(raw, lowLevelAccess);
@@ -396,15 +326,6 @@ async function loadEditTriggerRuntime(
       false,
     );
     if (!hasLuaTriggerEffect(rawCandidates)) return null;
-    if (
-      readOnlyChat &&
-      !rawCandidates.some((trigger) => {
-        const code = getLuaTriggerCode(trigger);
-        return code !== null && code.includes("editDisplay");
-      })
-    ) {
-      return null;
-    }
     const moduleTriggers = await resolveModuleTriggersFromModules(
       [...preloadedModules],
       undefined,
@@ -443,7 +364,7 @@ export async function runLuaEditTrigger(
   mode: string,
   content: string,
   ...options: [
-    meta?: object,
+    meta?: ScriptMeta,
     chatTarget?: ChatExecutionTarget,
     preloadedModules?: readonly RisuModule[],
   ]
@@ -453,7 +374,7 @@ export async function runLuaEditTrigger(
   mode: string,
   content: OpenAIChat[],
   ...options: [
-    meta?: object,
+    meta?: ScriptMeta,
     chatTarget?: ChatExecutionTarget,
     preloadedModules?: readonly RisuModule[],
   ]
@@ -463,7 +384,7 @@ export async function runLuaEditTrigger(
   mode: string,
   content: string | OpenAIChat[],
   ...options: [
-    meta?: object,
+    meta?: ScriptMeta,
     chatTarget?: ChatExecutionTarget,
     preloadedModules?: readonly RisuModule[],
   ]
@@ -515,7 +436,7 @@ export async function runLuaInteractionTrigger(
   type: "button" | "form",
   char: TriggerCharacter,
   triggerKey: string,
-  ...options: [meta?: object, chatTarget?: ChatExecutionTarget]
+  ...options: [meta?: ScriptMeta, chatTarget?: ChatExecutionTarget]
 ): Promise<Awaited<ReturnType<typeof runScripted>> | undefined> {
   const [meta, chatTarget] = options;
   const mode = type === "button" ? "onButtonClick" : "onFormSubmit";

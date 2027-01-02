@@ -1,6 +1,8 @@
-import { z } from "zod";
-import { parseJsonValue } from "../../../../../shared/protocol/jsonValue.ts";
-import type { JsonValue } from "../../../../../shared/protocol/json.ts";
+import type { z } from "zod";
+import {
+  embeddingsResponseSchema,
+  voyageEmbeddingResponseSchema,
+} from "../../../../../shared/protocol/domain/hypaMemory.ts";
 import type { HypaConfig, HypaModel } from "./types.ts";
 import {
   appendEmbeddingsPath,
@@ -51,57 +53,25 @@ const OPENAI_EMBEDDING_MODELS: Record<string, string> = {
   openai3large: "text-embedding-3-large",
 };
 
-/** Fetches a URL and parses its JSON body, falling back to raw text. URL을 가져와 JSON 본문을 파싱하고 실패 시 원문 텍스트를 쓰는 함수. */
-export async function fetchJson(
+/** Fetches a URL and validates its JSON body against a boundary schema. URL을 가져와 JSON 본문을 경계 스키마로 검증하는 함수. */
+export async function fetchJson<T>(
   url: string,
+  schema: z.ZodType<T>,
   options?: RequestInit,
-): Promise<JsonValue> {
+): Promise<T> {
   const response = await fetch(url, { ...options, redirect: "error" });
   const text = await response.text();
-  const data: JsonValue | string = parseJsonValue(text) ?? text;
   if (!response.ok) {
-    throw new Error(
-      `Embedding HTTP ${response.status}: ${typeof data === "string" ? data : JSON.stringify(data)}`,
-    );
+    throw new Error(`Embedding HTTP ${response.status}: ${text}`);
   }
-  return data;
-}
-
-const embeddingDataEnvelopeSchema = z.object({
-  data: z.unknown().optional(),
-});
-
-const embeddingItemSchema = z.object({
-  embedding: z.unknown().optional(),
-});
-
-/** Reads the `data` array out of an embedding response. 임베딩 응답에서 `data` 배열을 꺼내는 함수. */
-function readEmbeddingDataArray(data: JsonValue): JsonValue[] {
-  const parsed = embeddingDataEnvelopeSchema.safeParse(data);
-  const items = parseJsonValue(parsed.success ? parsed.data.data : undefined);
-  if (!Array.isArray(items)) {
-    throw new Error("Embedding response has no data array");
+  try {
+    return schema.parse(JSON.parse(text));
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new Error("Embedding response is not valid JSON", { cause: error });
+    }
+    throw error;
   }
-  return items;
-}
-
-/** Extracts one finite embedding vector from a response item. 응답 항목에서 유한 임베딩 벡터 하나를 추출하는 함수. */
-function readEmbeddingVector(item: JsonValue): number[] {
-  const parsed = embeddingItemSchema.safeParse(item);
-  const values = parseJsonValue(
-    parsed.success ? parsed.data.embedding : undefined,
-  );
-  if (!Array.isArray(values)) {
-    throw new Error("Embedding response item has no embedding array");
-  }
-  const vector = values.flatMap((value): number[] => {
-    const num = Number(value);
-    return Number.isFinite(num) ? [num] : [];
-  });
-  if (vector.length !== values.length) {
-    throw new Error("Embedding response item has a non-finite embedding");
-  }
-  return vector;
 }
 
 /** Resolves the endpoint URL, API model and key for a provider. 프로바이더별 엔드포인트 URL·API 모델·키를 결정하는 함수. */
@@ -133,10 +103,7 @@ export async function embedRegular(
   config: HypaConfig,
 ): Promise<number[][]> {
   if (texts.length === 0) return [];
-  if (
-    config.hypaModel === "voyageContext3" ||
-    config.hypaModel === "voyageContext4"
-  ) {
+  if (config.hypaModel === "voyageContext3") {
     const groups = await embedVoyageGroups(
       texts.map((text) => [text]),
       config,
@@ -154,7 +121,7 @@ export async function embedRegular(
   if (key) headers.authorization = `Bearer ${key}`;
   const output: number[][] = [];
   for (let offset = 0; offset < texts.length; offset += 50) {
-    const data = await fetchJson(url, {
+    const data = await fetchJson(url, embeddingsResponseSchema, {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -162,8 +129,8 @@ export async function embedRegular(
         ...(apiModel ? { model: apiModel } : {}),
       }),
     });
-    for (const item of readEmbeddingDataArray(data)) {
-      output.push(readEmbeddingVector(item));
+    for (const item of data.data) {
+      output.push(item.embedding);
     }
   }
   return output;
@@ -197,7 +164,7 @@ export async function embedVoyageGroups(
   inputType: "document" | "query" = "document",
 ): Promise<number[][][]> {
   const isContext4 = config.hypaModel === "voyageContext4";
-  const key = String(config.voyageApiKey || "").trim();
+  const key = (config.voyageApiKey || "").trim();
   if (!key) {
     throw new Error(
       `${isContext4 ? "Voyage Context 4" : "Voyage Context 3"} requires a Voyage API Key`,
@@ -205,39 +172,30 @@ export async function embedVoyageGroups(
   }
   const output: number[][][] = [];
   for (const inputs of chunkVoyageGroups(groups)) {
-    const data = await fetchJson(VOYAGE_EMBEDDINGS_URL, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${key}`,
-        "content-type": "application/json",
+    const data = await fetchJson(
+      VOYAGE_EMBEDDINGS_URL,
+      voyageEmbeddingResponseSchema,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${key}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          model: isContext4 ? "voyage-context-4" : "voyage-context-3",
+          inputs,
+          input_type: inputType,
+          ...(isContext4
+            ? { output_dimension: 2048, output_dtype: "float" }
+            : {}),
+        }),
       },
-      body: JSON.stringify({
-        model: isContext4 ? "voyage-context-4" : "voyage-context-3",
-        inputs,
-        input_type: inputType,
-        ...(isContext4
-          ? { output_dimension: 2048, output_dtype: "float" }
-          : {}),
-      }),
-    });
-    appendVoyageBatchGroups(output, readEmbeddingDataArray(data));
+    );
+    for (const group of data.data) {
+      output.push(group.data.map((item) => item.embedding));
+    }
   }
   return output;
-}
-
-/** Appends one Voyage batch's parsed groups to the output. Voyage 배치의 파싱된 그룹을 출력에 추가하는 함수. */
-function appendVoyageBatchGroups(
-  output: number[][][],
-  groupsData: JsonValue[],
-): void {
-  for (const group of groupsData) {
-    const parsed = embeddingDataEnvelopeSchema.safeParse(group);
-    const items = parseJsonValue(parsed.success ? parsed.data.data : undefined);
-    if (!Array.isArray(items)) {
-      throw new Error("Voyage embedding response has no data array");
-    }
-    output.push(items.map((item) => readEmbeddingVector(item)));
-  }
 }
 
 /** Classifies each query text as cache hit, coalesced waiter or miss. 각 쿼리 텍스트를 캐시 적중·통합 대기·미스로 분류하는 함수. */
@@ -291,10 +249,7 @@ async function fetchQueryBatch(
   epoch: number,
 ): Promise<Map<string, number[]>> {
   let vectors: number[][];
-  if (
-    config.hypaModel === "voyageContext3" ||
-    config.hypaModel === "voyageContext4"
-  ) {
+  if (config.hypaModel === "voyageContext3") {
     const groups = await embedVoyageGroups(
       pending.map((item) => [item.text]),
       config,

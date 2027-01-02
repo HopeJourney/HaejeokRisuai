@@ -1,56 +1,44 @@
 import { z } from "zod";
-
-const nullishString = () =>
-  z
-    .string()
-    .nullish()
-    .transform((v) => v ?? undefined);
+import {
+  googleModelStatusSchema,
+  googlePromptFeedbackSchema,
+  googleUsageMetadataSchema,
+  providerInlineDataSchema,
+} from "@risuai/protocol/providerExecution.ts";
 
 export const googleFunctionCallSchema = z.object({
-  id: nullishString(),
+  id: z.string().optional(),
   name: z.string(),
-  args: z.json().default(null),
 });
 
 export const googlePartSchema = z.object({
-  text: nullishString(),
-  thought: z
-    .boolean()
-    .nullish()
-    .transform((v) => v ?? undefined),
-  thoughtSignature: nullishString(),
-  inlineData: z
-    .object({
-      mimeType: z.string(),
-      data: z.string(),
-    })
-    .nullish()
-    .transform((v) => v ?? undefined),
-  functionCall: googleFunctionCallSchema
-    .nullish()
-    .transform((v) => v ?? undefined),
+  text: z.string().optional(),
+  thought: z.boolean().optional(),
+  thoughtSignature: z.string().optional(),
+  inlineData: providerInlineDataSchema.optional(),
+  functionCall: googleFunctionCallSchema.optional(),
 });
 
 export const googleResponseSchema = z.object({
   candidates: z
     .array(
       z.object({
+        index: z.number().optional(),
+        finishReason: z.string().optional(),
         content: z
           .object({
-            parts: z
-              .array(googlePartSchema)
-              .nullish()
-              .transform((v) => v ?? undefined),
+            role: z.string().optional(),
+            parts: z.array(googlePartSchema).optional(),
           })
-          .nullish()
-          .transform((v) => v ?? undefined),
+          .optional(),
       }),
     )
-    .nullish()
-    .transform((v) => v ?? undefined),
-  usageMetadata: z.json().optional(),
-  modelStatus: z.json().optional(),
-  promptFeedback: z.json().optional(),
+    .optional(),
+  usageMetadata: googleUsageMetadataSchema.optional(),
+  modelStatus: googleModelStatusSchema.optional(),
+  promptFeedback: googlePromptFeedbackSchema.optional(),
+  modelVersion: z.string().optional(),
+  responseId: z.string().optional(),
 });
 
 export const googleResponsePayloadSchema = z.union([
@@ -58,15 +46,33 @@ export const googleResponsePayloadSchema = z.union([
   z.array(googleResponseSchema),
 ]);
 
-export type GoogleResponse = z.infer<typeof googleResponseSchema>;
-export type GoogleResponsePart = z.infer<typeof googlePartSchema>;
-export type GoogleFunctionCallPayload = z.infer<typeof googleFunctionCallSchema>;
+export type GoogleFunctionCallPayload = z.infer<
+  typeof googleFunctionCallSchema
+> & {
+  args: object | null;
+};
+export type GoogleResponsePart = Omit<
+  z.infer<typeof googlePartSchema>,
+  "functionCall"
+> & {
+  functionCall?: GoogleFunctionCallPayload;
+};
+export type GoogleResponse = Omit<
+  z.infer<typeof googleResponseSchema>,
+  "candidates"
+> & {
+  candidates?: {
+    index?: number;
+    finishReason?: string;
+    content?: { role?: string; parts?: GoogleResponsePart[] };
+  }[];
+};
 
-export const storedInlaySignatureSchema = z.object({
+export const storedInlaySignatureSchema = z.strictObject({
   source: z.string(),
   signatures: z
     .array(
-      z.object({
+      z.strictObject({
         content: z.string(),
       }),
     )
@@ -75,6 +81,8 @@ export const storedInlaySignatureSchema = z.object({
 
 export const vertexTokenResponseSchema = z.object({
   access_token: z.string().optional(),
+  expires_in: z.number().optional(),
+  token_type: z.string().optional(),
 });
 
 export const storedGoogleFunctionCallsSchema = z.array(

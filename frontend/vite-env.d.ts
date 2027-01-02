@@ -12,18 +12,16 @@ declare module "msgpackr/index-no-eval" {
 }
 
 declare module "@browsermt/bergamot-translator" {
-  type BergamotJsonValue = import("@risuai/protocol/json.ts").JsonValue;
   export interface BergamotRegistryFile {
     modelType?: string;
     name: string;
-    size?: number;
     expectedSha256Hash?: string;
-    [key: string]: BergamotJsonValue | undefined;
+    size?: number;
   }
   export interface BergamotRegistryEntry {
     from: string;
     to: string;
-    files: Record<string, BergamotRegistryFile | Record<string, string>>;
+    files: Record<string, BergamotRegistryFile | Record<string, string> | undefined>;
   }
   export interface BergamotTranslateRequest {
     from: string;
@@ -43,7 +41,7 @@ declare module "@browsermt/bergamot-translator" {
     fetch(
       url: string,
       checksum: string,
-      extra?: unknown,
+      extra?: object,
     ): Promise<ArrayBuffer>;
   }
   export class LatencyOptimisedTranslator {

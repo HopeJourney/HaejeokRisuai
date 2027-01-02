@@ -11,6 +11,7 @@ import { safeStructuredClone } from "../util/polyfill";
 import { getFetchLogs } from "../core/globalApi/network/fetchLog";
 import { changeColorScheme, updateTextThemeAndCSS } from "../gui/colorscheme";
 import { activeSelection, selectChat } from "../storage/sql/activeSelection.svelte";
+import { loadChatMessages } from "../storage/sql/messagePersistence";
 import { getSqlStorage } from "../storage/sql/sqlStorageFactory";
 import type { CharacterUpdate } from "@risuai/protocol/domain/character.ts";
 import type { ChatFolder, ChatUpdate } from "@risuai/protocol/domain/chat.ts";
@@ -705,7 +706,7 @@ export class NativeHelperAdapter {
       case "chat_input": {
         const cur = await this.getCurrentChat();
         if (!cur) return { ok: false, reason: "열려 있는 채팅이 없습니다.", label: "채팅 입력창", content: "", target };
-        const messages = await (await getSqlStorage()).message.list(cur.chatId);
+        const messages = await loadChatMessages(await getSqlStorage(), cur.chatId);
         return {
           ok: true,
           label: `채팅 입력창 · ${cur.char.data.name} (유저 대필)`,
@@ -859,7 +860,7 @@ export class NativeHelperAdapter {
         ) {
           const refLoaded = await loadHelperChatByIndex(active.chaId, options.referenceChatIndex);
           if (refLoaded) {
-            const refMsgs = await sql.message.list(refLoaded.chatId);
+            const refMsgs = await loadChatMessages(sql, refLoaded.chatId);
             extra.referenceChat = {
               index: options.referenceChatIndex,
               ...this.buildActiveChatContext(active, refLoaded.chat, options.referenceChatIndex, refMsgs),
@@ -1748,7 +1749,7 @@ export class NativeHelperAdapter {
         const cur = await this.getCurrentChat();
         if (!cur) throw new Error("열려 있는 채팅이 없습니다.");
         const sql = await getSqlStorage();
-        const prevMsgs = await sql.message.list(cur.chatId);
+        const prevMsgs = await loadChatMessages(sql, cur.chatId);
         const msgs: Message[] = clone(prevMsgs);
         const op = String(proposal.operation ?? "");
         const idx = Number(proposal.messageIndex ?? msgs.length - 1);
@@ -1762,6 +1763,15 @@ export class NativeHelperAdapter {
             role: proposal.role === "user" ? "user" : "char",
             data: String(proposal.data ?? ""),
             chatId: uuidv4(),
+            illustrations: [],
+            saying: "",
+            time: Date.now(),
+            generationInfo: {},
+            promptInfo: {},
+            name: "",
+            otherUser: false,
+            disabled: false,
+            isComment: false,
           });
         } else if (op === "delete") {
           if (idx < 0 || idx >= msgs.length) throw new Error(`메시지 #${idx + 1}을 찾을 수 없습니다.`);

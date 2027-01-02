@@ -2,8 +2,8 @@ import { getLogger } from "@logtape/logtape";
 import { v4 as uuidv4 } from "uuid";
 import isEqual from "lodash/isEqual";
 import type { Message } from "@risuai/protocol/domain/database.ts";
-import { createEmptySqlCommit } from "./sqlCommit";
-import { commitSqlChanges } from "./sqlCommitCoordinator";
+import { FULL_MESSAGE_KEYS } from "@risuai/protocol/domain/message.ts";
+import type { ISqlStorage } from "@risuai/storage-core/sqlStorage";
 import { getSqlStorage } from "./sqlStorageFactory";
 
 const logger = getLogger(["haejeok", "storage", "messagePersistence"]);
@@ -21,6 +21,23 @@ function generateUniqueMessageId(usedIds: Set<string>): string {
  * @param chatId - Newly created chat identifier.
  * @param messages - Initial messages belonging to the chat.
  */
+/**
+ * Loads all active-branch messages for a chat using `message.list` + `message.readMany`.
+ * `message.list`와 `message.readMany`를 사용해 채팅의 활성 브랜치 메시지를 모두 불러옴.
+ *
+ * @param storage - Storage instance with the `message` domain. `message` 도메인을 가진 저장소 인스턴스.
+ * @param chatId - Owning chat identifier. 소유 채팅 식별자.
+ * @returns Ordered domain messages. 순서대로 정렬된 도메인 메시지 배열.
+ */
+export async function loadChatMessages(
+  storage: Pick<ISqlStorage, "message">,
+  chatId: string,
+): Promise<Message[]> {
+  const ids = await storage.message.list(chatId);
+  if (ids.length === 0) return [];
+  return storage.message.readMany(ids, FULL_MESSAGE_KEYS);
+}
+
 export async function persistNewChatMessages(
   characterId: string,
   chatId: string,
@@ -55,36 +72,8 @@ export async function persistNewChatsMessages(
         message.chatId = messageId;
       }
       usedIds.add(messageId);
-      await storage.message.save(chatId, { ...message, position });
+      await storage.message.create(chatId, message);
     }
-  }
-}
-
-/**
- * Appends or updates a single message in a chat directly through {@link ISqlStorage.message.save}.
- *
- * @param chatId - Owning chat identifier.
- * @param message - Message payload to append or update.
- */
-export async function saveChatMessage(
-  chatId: string,
-  message: Message,
-): Promise<void> {
-  const isNew = !message.chatId;
-  message.chatId ||= uuidv4();
-  try {
-    const storage = await getSqlStorage();
-    let position: number;
-    if (isNew) {
-      position = (await storage.message.page(chatId, undefined, 1)).total;
-    } else {
-      const existing = await storage.message.list(chatId, { mode: "full" });
-      const idx = existing.findIndex((m) => m.chatId === message.chatId);
-      position = idx >= 0 ? idx : existing.length;
-    }
-    await storage.message.save(chatId, { ...message, position });
-  } catch (error) {
-    console.error("[messagePersistence] Failed to save message:", error);
   }
 }
 
@@ -193,14 +182,12 @@ function buildPositionById(
   msgs: Message[],
   existing: Message[],
   currentIds: Set<string>,
-  hasRemovals: boolean,
 ): Map<string, number> {
   const positionById = new Map<string, number>();
   const coversExisting =
     existing.length > 0 &&
     existing.every((item) => existingItemCovered(item, currentIds));
-  const useIncomingOrder = coversExisting || hasRemovals;
-  const source = useIncomingOrder ? msgs : existing;
+  const source = coversExisting ? msgs : existing;
   for (let index = 0; index < source.length; index++) {
     const id = source[index].chatId;
     if (id) positionById.set(id, index);
@@ -215,7 +202,7 @@ function buildMessageUpserts(
 ): Array<{ id: string; message: Message; position: number }> {
   let nextPosition = existingLength;
   return msgs.map((message) => {
-    const id = message.chatId ?? uuidv4();
+    const id = message.chatId || uuidv4();
     message.chatId = id;
     let position = positionById.get(id);
     if (position === undefined) {
@@ -248,7 +235,7 @@ export async function commitChatMessages(
   const currentIds = collectCurrentMessageIds(msgs);
   try {
     const storage = await getSqlStorage();
-    const existing = await storage.message.list(chatId, { mode: "full" });
+    const existing = await loadChatMessages(storage, chatId);
     const removedIds = previousMessageIds.filter((id) => !currentIds.has(id));
     if (removedIds.length === 0 && messageListsEqual(existing, msgs)) {
       logger.debug(
@@ -262,51 +249,17 @@ export async function commitChatMessages(
       return false;
     }
 
-    const existingById = new Map<
-      string,
-      { message: Message; position: number }
-    >();
-    for (let index = 0; index < existing.length; index++) {
-      const id = existing[index].chatId;
-      if (id) existingById.set(id, { message: existing[index], position: index });
-    }
-    const positionById = buildPositionById(
-      msgs,
-      existing,
-      currentIds,
-      removedIds.length > 0,
-    );
+    const positionById = buildPositionById(msgs, existing, currentIds);
     const upserts = buildMessageUpserts(msgs, positionById, existing.length);
-    const changedUpserts = upserts.filter(({ id, message, position }) => {
-      const stored = existingById.get(id);
-      return (
-        !stored ||
-        stored.position !== position ||
-        !messageContentMatches(stored.message, message)
-      );
-    });
-    if (removedIds.length === 0 && changedUpserts.length === 0) {
-      return false;
-    }
-
-    const commit = createEmptySqlCommit(storage.getRevision());
-    for (const { id, message, position } of changedUpserts) {
-      commit.messages.push({
-        id,
-        chatId,
-        position,
-        data: { ...message, position },
-      });
-    }
-    if (removedIds.length > 0) {
-      commit.messageDeletes = [{ chatId, ids: removedIds }];
-    }
-    await commitSqlChanges(storage, commit);
+    await storage.message.createMany(
+      upserts.map(({ id, message, position }) => ({ id, chatId, position, data: message })),
+      removedIds.length ? [{ chatId, ids: removedIds }] : [],
+    );
     logger.debug(
       "commitChatMessages committed: {chatId} upserts={upserts} removed={removed} total={total} existing={existing} ms={ms}",
       {
         chatId,
-        upserts: changedUpserts.length,
+        upserts: upserts.length,
         removed: removedIds.length,
         total: msgs.length,
         existing: existing.length,
@@ -315,7 +268,9 @@ export async function commitChatMessages(
     );
     return true;
   } catch (error) {
-    throw error;
+    if (requireDurable) throw error;
+    logger.error("commitChatMessages failed: {chatId}", { chatId, error });
+    return false;
   }
 }
 
@@ -356,19 +311,10 @@ export async function commitTriggeredMessages(
       message.data !== snapshot.get(message.chatId),
   );
   const currentIds = new Set(msgs.map((message) => message.chatId));
-  const previousIds = [...snapshot.keys()];
-  const removedIds = previousIds.filter((id) => !currentIds.has(id));
+  const removedIds = [...snapshot.keys()].filter((id) => !currentIds.has(id));
   if (changed.length === 0 && removedIds.length === 0) return;
 
-  const hasAdditions = changed.some(
-    (message) => !message.chatId || !snapshot.has(message.chatId),
-  );
-  if (removedIds.length > 0 || hasAdditions) {
-    await commitChatMessages(chatId, msgs, previousIds);
-    return;
-  }
-
-  await commitChatMessages(chatId, changed, []);
+  await commitChatMessages(chatId, changed, removedIds);
 }
 
 /**
@@ -378,12 +324,12 @@ export async function commitTriggeredMessages(
  * @param messageId - Message identifier to delete.
  */
 export async function deleteChatMessage(
-  chatId: string,
+  _chatId: string,
   messageId: string,
 ): Promise<void> {
   try {
     const storage = await getSqlStorage();
-    await storage.message.delete(chatId, messageId);
+    await storage.message.delete(messageId);
   } catch (error) {
     console.error("[messagePersistence] Failed to delete message:", error);
   }
@@ -392,18 +338,18 @@ export async function deleteChatMessage(
 /**
  * Deletes multiple messages directly through {@link ISqlStorage.message.delete}.
  *
- * @param chatId - Owning chat identifier.
+ * @param _chatId - Unused chat identifier retained for call-site compatibility.
  * @param messageIds - Message identifiers to delete.
  */
 export async function deleteChatMessages(
-  chatId: string,
+  _chatId: string,
   messageIds: string[],
 ): Promise<void> {
   if (messageIds.length === 0) return;
   try {
     const storage = await getSqlStorage();
     for (const id of messageIds) {
-      await storage.message.delete(chatId, id);
+      await storage.message.delete(id);
     }
   } catch (error) {
     console.error("[messagePersistence] Failed to delete messages:", error);

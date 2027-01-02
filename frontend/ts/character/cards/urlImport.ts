@@ -1,5 +1,4 @@
 import { v4 } from "uuid";
-import { z } from "zod";
 import * as m from "src/paraglide/messages";
 import {
   alertConfirm,
@@ -17,8 +16,11 @@ import { batchStorageNotifications } from "../../storage/sql/storageEvents.svelt
 import { readModule } from "../../process/modules/modules";
 import { checkCharOrder } from "../order";
 import { importCharacterProcess } from "./import";
-import { triggerscriptSchema } from "./importTriggerSchema";
 import type { RisuModule } from "@risuai/protocol/domain/modules.ts";
+import {
+  storedModulePayloadSchema,
+  type StoredModulePayload,
+} from "@risuai/protocol/domain/moduleSchema.ts";
 
 declare global {
   interface Window {
@@ -33,118 +35,22 @@ declare global {
   }
 }
 
-const nullishOpt = <T extends z.ZodType>(schema: T) =>
-  schema.nullish().transform((v) => v ?? undefined);
-
-/** Zod schema for a legacy lorebook entry. 레거시 loreBook 엔트리의 Zod 스키마. */
-const legacyLoreBookSchema = z.looseObject({
-  key: z.string(),
-  secondkey: z
-    .string()
-    .nullish()
-    .transform((v) => v ?? ""),
-  insertorder: z
-    .number()
-    .nullish()
-    .transform((v) => v ?? 0),
-  comment: z
-    .string()
-    .nullish()
-    .transform((v) => v ?? ""),
-  content: z
-    .string()
-    .nullish()
-    .transform((v) => v ?? ""),
-  mode: z
-    .enum(["multiple", "constant", "normal", "child", "folder"])
-    .nullish()
-    .transform((v) => v ?? "normal"),
-  alwaysActive: z
-    .boolean()
-    .nullish()
-    .transform((v) => v ?? false),
-  selective: z
-    .boolean()
-    .nullish()
-    .transform((v) => v ?? false),
-  extentions: nullishOpt(
-    z.looseObject({
-      risu_case_sensitive: z
-        .boolean()
-        .nullish()
-        .transform((v) => v ?? false),
-    }),
-  ),
-  activationPercent: nullishOpt(z.number()),
-  loreCache: nullishOpt(
-    z.looseObject({ key: z.string(), data: z.array(z.string()) }),
-  ),
-  useRegex: nullishOpt(z.boolean()),
-  bookVersion: nullishOpt(z.number()),
-  id: nullishOpt(z.string()),
-  folder: nullishOpt(z.string()),
-});
-
-/** Zod schema for a regex custom script. 정규식 커스텀 스크립트의 Zod 스키마. */
-const customScriptSchema = z.looseObject({
-  comment: z
-    .string()
-    .nullish()
-    .transform((v) => v ?? ""),
-  in: z.string(),
-  out: z
-    .string()
-    .nullish()
-    .transform((v) => v ?? ""),
-  type: z.string(),
-  flag: nullishOpt(z.string()),
-  ableFlag: nullishOpt(z.boolean()),
-});
-
-/** Zod schema for a module request rule. 모듈 요청 규칙의 Zod 스키마. */
-const moduleRequestRuleSchema = z.looseObject({
-  enabled: z.boolean(),
-  phrases: z.array(z.string()),
-  sourceModuleId: nullishOpt(z.string()),
-  role: nullishOpt(z.enum(["user", "assistant", "system"])),
-  lastMessages: nullishOpt(z.number()),
-  matchMode: nullishOpt(z.enum(["any", "all", "all_request"])),
-});
-
 /** Zod schema for a shared module payload. 공유 모듈 페이로드의 Zod 스키마. */
-const risuModuleImportSchema = z.looseObject({
-  name: nullishOpt(z.string()),
-  description: nullishOpt(z.string()),
-  lorebook: nullishOpt(z.array(legacyLoreBookSchema)),
-  regex: nullishOpt(z.array(customScriptSchema)),
-  cjs: nullishOpt(z.string()),
-  trigger: nullishOpt(z.array(triggerscriptSchema)),
-  lowLevelAccess: nullishOpt(z.boolean()),
-  hideIcon: nullishOpt(z.boolean()),
-  backgroundEmbedding: nullishOpt(z.string()),
-  assets: nullishOpt(
-    z.array(z.tuple([z.string(), z.string(), z.string()])),
-  ),
-  namespace: nullishOpt(z.string()),
-  customModuleToggle: nullishOpt(z.string()),
-  mcp: nullishOpt(z.looseObject({ url: z.string() })),
-  icon: nullishOpt(z.string()),
-  folderId: nullishOpt(z.string()),
-  subModel: nullishOpt(z.string()),
-  subModelRequestRules: nullishOpt(z.array(moduleRequestRuleSchema)),
+const risuModuleImportSchema = storedModulePayloadSchema.omit({
+  id: true,
+  position: true,
 });
 
 /**
- * Builds a RisuModule from a shared module payload.
- * 공유 모듈 페이로드로부터 RisuModule을 생성한다.
+ * Builds a RisuModule from a validated shared module payload.
+ * 검증된 공유 모듈 페이로드로부터 RisuModule을 생성한다.
  *
- * @param value - Parsed payload value. 파싱된 페이로드 값.
- * @returns Module with a fresh id, null when invalid. 새 id가 있는 모듈, 잘못된 경우 null.
+ * @param data - Validated module import payload. 검증된 모듈 가져오기 페이로드.
+ * @returns Module with a fresh id. 새 id가 있는 모듈.
  */
-function toImportModule(value: unknown): RisuModule | null {
-  const parsed = risuModuleImportSchema.safeParse(value);
-  if (!parsed.success) return null;
-  const data = parsed.data;
+function toImportModule(
+  data: Omit<StoredModulePayload, "id" | "position">,
+): RisuModule {
   return {
     name: data.name ?? "",
     description: data.description ?? "",
@@ -369,9 +275,15 @@ async function handleImportModuleHash(
   const text = Buffer.from(decodeURIComponent(data), "base64").toString(
     "utf-8",
   );
-  const value: unknown = JSON.parse(text);
-  const module = toImportModule(value);
-  if (!module) {
+  let module: ReturnType<typeof toImportModule>;
+  try {
+    const parsed = risuModuleImportSchema.safeParse(JSON.parse(text));
+    if (!parsed.success) {
+      void alertError(m.errors_noData());
+      return "done";
+    }
+    module = toImportModule(parsed.data);
+  } catch {
     void alertError(m.errors_noData());
     return "done";
   }

@@ -1,5 +1,5 @@
-import type { JsonValue } from "@risuai/protocol/json.ts";
 import { SvelteMap } from "svelte/reactivity";
+import type { OpaqueRpcValue } from "../boundaries/rpc";
 import { createPluginServices } from "./host/services";
 import {
   getPluginDatabase,
@@ -95,7 +95,7 @@ const logger = getLogger(["haejeok", "plugin", "api"]);
 */
 
 type PluginChannelCallback = (
-  message: unknown,
+  message: OpaqueRpcValue | undefined,
   context: { sender: string; channel: string },
 ) => void | Promise<void>;
 const pluginChannel = new SvelteMap<string, PluginChannelCallback>();
@@ -222,7 +222,7 @@ const getPluginPermission = async (
       pluginName,
       permissionDesc,
     );
-  } else if (reconfirm === true) {
+  } else if (reconfirm) {
     requiresReconfirm = true;
   }
 
@@ -873,7 +873,7 @@ function postPluginChannelMessage(
   plugin: PluginMetadata,
   targetPluginName: string,
   channelName: string,
-  message: unknown,
+  message: OpaqueRpcValue | undefined,
 ): void {
   logger.debug("posting plugin channel message: {target}", {
     target: `${targetPluginName}/${channelName}`,
@@ -930,7 +930,7 @@ function buildChannelApis(context: ApiBuilderContext) {
     postPluginChannelMessage: (
       pluginName: string,
       channelName: string,
-      message: unknown,
+      message: OpaqueRpcValue | undefined,
     ) => {
       postPluginChannelMessage(plugin, pluginName, channelName, message);
     },
@@ -990,6 +990,8 @@ const makeRisuaiAPIV3 = (
     ...buildEmbeddingApis(context),
   };
 };
+
+export type PluginV3Api = ReturnType<typeof makeRisuaiAPIV3>;
 
 class PluginEmbeddingIndex {
   __classType = "REMOTE_REQUIRED" as const;
@@ -1172,16 +1174,16 @@ export function getV3PluginInstance(name: string) {
 
 declare global {
   var __debugV3Plugin: (
-    code: string | ((...args: JsonValue[]) => unknown),
+    code: string | ((...args: never[]) => OpaqueRpcValue | void),
     pluginName?: string,
-  ) => Promise<unknown>;
+  ) => Promise<OpaqueRpcValue | undefined>;
 }
 
 globalThis.__debugV3Plugin = (
-  code: string | ((...args: JsonValue[]) => unknown),
+  code: string | ((...args: never[]) => OpaqueRpcValue | void),
   pluginName: string = "",
 ) => {
-  let debugCode: string | ((...args: JsonValue[]) => unknown) = code;
+  let debugCode: string | ((...args: never[]) => OpaqueRpcValue | void) = code;
   if (debugCode instanceof Function) {
     debugCode = `(${debugCode.toString()})()`;
   }

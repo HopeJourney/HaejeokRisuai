@@ -1,17 +1,21 @@
+import { insertOrdered, type CreateRows, type WriteTables } from "../../common/writes/records.ts";
 import { sql, type RawBuilder } from "kysely";
 import {
   Preset,
   type PresetFields,
   type PresetUpdate,
 } from "../../../shared/protocol/domain/preset.ts";
-import type { JsonObject, JsonValue } from "../../../shared/protocol/json.ts";
-import { parseJsonObject } from "../../../shared/protocol/jsonValue.ts";
+import {
+  parseStoredBotPresetData,
+  type BotPresetPayload,
+  type StoredBotPresetData,
+} from "../../common/domainSchemas.ts";
 import { PostgresPayloadError } from "../../common/storageErrors.ts";
 import { randomUuid } from "../kysely/binaryEncoding.ts";
 import { sqliteNow } from "../kysely/sqlHelpers.ts";
 import * as presetUtils from "../utils/preset.ts";
 import { beginRevision, lockStorageRevision } from "../utils/revision.ts";
-import { type ISqlStorageDomain, namespaceLogger, type PostgresDomainContext } from "./shared.ts";
+import { writeBatch, type ISqlStorageDomain, namespaceLogger, type PostgresDomainContext } from "./shared.ts";
 
 const presetLog = namespaceLogger("preset");
 
@@ -26,22 +30,7 @@ interface RawPresetRow {
   image?: string;
   api_type?: string;
   ai_model?: string;
-  data?: unknown;
-}
-
-/**
- * Parses a stored `system.bot_presets.data` JSON value (text or object) into a `JsonObject`.
- * 저장된 `system.bot_presets.data` JSON 값(문자열 또는 객체)을 `JsonObject`로 파싱한다.
- *
- * @param value - Raw JSON column value from SQLite. SQLite에서 읽은 원시 JSON 컬럼 값.
- * @returns Parsed JSON object, or an empty object when invalid or absent. 파싱된 JSON 객체, 유효하지 않거나 없으면 빈 객체.
- */
-function parsePresetDataObject(value: unknown): JsonObject {
-  if (typeof value === "string") {
-    const parsed: unknown = JSON.parse(value);
-    return parseJsonObject(parsed) ?? {};
-  }
-  return parseJsonObject(value) ?? {};
+  data?: StoredBotPresetData | null;
 }
 
 /**
@@ -64,49 +53,42 @@ function needsPresetDataParsing(
 }
 
 /**
- * Copies a fallback value from parsed JSON `data` when the indexed column is empty.
- * 인덱스된 컬럼이 비어 있으면 파싱된 JSON `data`에서 폴백 값을 복사한다.
- *
- * @param parsedData - Parsed preset JSON payload, if loaded. 로드된 프리셋 JSON 페이로드.
- * @param columnValue - Indexed column value from SQLite. SQLite의 인덱스 컬럼 값.
- * @param jsonKey - Property name in the JSON payload. JSON 페이로드의 속성 이름.
- * @param assign - Callback storing the fallback value on the projected row. 투영된 행에 폴백 값을 저장하는 콜백.
+ * Returns `fallback` when the indexed column string is empty, otherwise `undefined`.
+ * 인덱스 컬럼 문자열이 비어 있으면 `fallback`을, 아니면 `undefined`를 반환한다.
  */
-function assignFallbackFromData(
-  parsedData: JsonObject | undefined,
+function fallbackString(
   columnValue: string | undefined,
-  jsonKey: string,
-  assign: (value: JsonValue) => void,
-): void {
-  if (
-    columnValue === "" &&
-    parsedData !== undefined &&
-    Object.hasOwn(parsedData, jsonKey)
-  ) {
-    assign(parsedData[jsonKey]);
-  }
+  fallback: string | undefined,
+): string | undefined {
+  return columnValue === "" ? fallback : undefined;
 }
 
 /**
- * Extracts only the requested JSON keys from parsed preset `data`.
- * 파싱된 프리셋 `data`에서 요청된 JSON 키만 추출한다.
- *
- * @param parsedData - Parsed preset JSON payload, if loaded. 로드된 프리셋 JSON 페이로드.
- * @param jsonKeys - Keys to copy into the projected `__data` object. 투영된 `__data` 객체에 복사할 키 목록.
- * @returns Subset object containing present requested keys. 존재하는 요청 키만 담은 부분 객체.
+ * Copies dedicated string columns and their parsed JSON fallbacks into the projected row.
+ * 전용 문자열 컬럼과 파싱된 JSON 폴백을 투영된 행에 복사한다.
  */
-function pickPresetJsonKeys(
-  parsedData: JsonObject | undefined,
-  jsonKeys: readonly string[],
-): JsonObject {
-  const subset: JsonObject = {};
-  if (parsedData === undefined) return subset;
-  for (const key of jsonKeys) {
-    if (Object.hasOwn(parsedData, key)) {
-      subset[key] = parsedData[key];
-    }
+function assignDedicatedColumns(
+  projected: presetUtils.PresetQueryRow,
+  row: RawPresetRow,
+  plan: presetUtils.PresetReadPlan,
+  parsedData: BotPresetPayload | undefined,
+): void {
+  if (plan.includeName) {
+    projected.name = row.name;
+    projected.__name_data = fallbackString(row.name, parsedData?.name);
   }
-  return subset;
+  if (plan.includeImage) {
+    projected.image = row.image;
+    projected.__image_data = fallbackString(row.image, parsedData?.image);
+  }
+  if (plan.includeApiType) {
+    projected.api_type = row.api_type;
+    projected.__api_type_data = fallbackString(row.api_type, parsedData?.apiType);
+  }
+  if (plan.includeAiModel) {
+    projected.ai_model = row.ai_model;
+    projected.__ai_model_data = fallbackString(row.ai_model, parsedData?.aiModel);
+  }
 }
 
 /**
@@ -124,37 +106,14 @@ function projectPresetQueryRow(
   plan: presetUtils.PresetReadPlan,
 ): presetUtils.PresetQueryRow {
   const parsedData = needsPresetDataParsing(row, plan)
-    ? parsePresetDataObject(row.data)
+    ? parseStoredBotPresetData(row.data)
     : undefined;
   const projected: presetUtils.PresetQueryRow = { preset_id: row.preset_id };
 
   if (plan.includePosition) projected.position = row.position;
-  if (plan.includeName) {
-    projected.name = row.name;
-    assignFallbackFromData(parsedData, row.name, "name", (value) => {
-      projected.__name_data = value;
-    });
-  }
-  if (plan.includeImage) {
-    projected.image = row.image;
-    assignFallbackFromData(parsedData, row.image, "image", (value) => {
-      projected.__image_data = value;
-    });
-  }
-  if (plan.includeApiType) {
-    projected.api_type = row.api_type;
-    assignFallbackFromData(parsedData, row.api_type, "apiType", (value) => {
-      projected.__api_type_data = value;
-    });
-  }
-  if (plan.includeAiModel) {
-    projected.ai_model = row.ai_model;
-    assignFallbackFromData(parsedData, row.ai_model, "aiModel", (value) => {
-      projected.__ai_model_data = value;
-    });
-  }
-  if (plan.jsonKeys.length > 0) {
-    projected.__data = pickPresetJsonKeys(parsedData, plan.jsonKeys);
+  assignDedicatedColumns(projected, row, plan, parsedData);
+  if (plan.jsonKeys.length > 0 && parsedData !== undefined) {
+    projected.__data = parsedData;
   }
   return projected;
 }
@@ -298,13 +257,15 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
       id,
       patchKeys: Object.keys(patch),
     });
-    const parsed = presetUtils.parseUpdatePatch(patch);
-    if (parsed.setEntries.length === 0 && parsed.clearedKeys.length === 0) {
+    const { id: suppliedId, position, ...fields } = patch;
+    if (suppliedId !== undefined && suppliedId !== id) throw new Error("Preset ID mismatch");
+    const parsed = presetUtils.parseUpdatePatch(fields);
+    if (position === undefined && parsed.setEntries.length === 0 && parsed.clearedKeys.length === 0) {
       presetLog.debug("preset.update skipped: empty patch", { id });
       return;
     }
 
-    const revision = await this.ctx.db.transaction().execute(async (trx) => {
+    await this.ctx.db.transaction().execute(async (trx) => {
       await lockStorageRevision(trx);
 
       const existing = await trx
@@ -319,21 +280,20 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
 
       const next = await presetUtils.applyPresetPatch(existing.data, parsed);
 
-      const nextRevision = await beginRevision(trx, "preset:update");
+      await beginRevision(trx, "preset:update");
 
       await trx
         .updateTable("system.bot_presets")
         .set({
           ...next.columnUpdates,
+          position,
           data: next.serializedData,
           content_hash: next.contentHash,
           updated_at: sqliteNow(),
         })
         .where("preset_id", "=", id)
         .execute();
-      return nextRevision;
     });
-    this.ctx.setCurrentRevision(revision);
     presetLog.debug("preset.update done", {
       id,
       ms: Date.now() - startedAt,
@@ -344,30 +304,25 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
    * Creates a new preset.
    * 새 프리셋을 생성한다.
    */
-  async create(name: string): Promise<Preset> {
-    const startedAt = Date.now();
-    presetLog.debug("preset.create start", { name });
-    presetUtils.validateCreateName(name);
+  async create(name: string, initial?: PresetUpdate): Promise<Preset> {
+    const id = initial?.id ?? randomUuid();
+    await this.createMany([{ ...initial, name, id }]);
+    return this.ref(id);
+  }
 
-    const id = randomUuid();
-    const record = await presetUtils.buildInitialPresetRecord(name);
-
-    const revision = await this.ctx.db.transaction().execute(async (trx) => {
-      await lockStorageRevision(trx);
-
-      const maxRow = await trx
-        .selectFrom("system.bot_presets")
-        .select((eb) => eb.fn.max<number>("position").as("maxPosition"))
-        .executeTakeFirstOrThrow();
-      const nextPosition = (Number.isFinite(maxRow.maxPosition) ? maxRow.maxPosition : -1) + 1;
-
-      const nextRevision = await beginRevision(trx, "preset:create");
-
-      await trx
+  /** Creates records under a single revision. 단일 리비전에서 레코드를 일괄 생성한다. */
+  async createMany(rows: CreateRows<"preset">): Promise<void> {
+    if (rows.length === 0) return;
+    await writeBatch(this.ctx, "preset:create", async trx => {
+      await insertOrdered(trx.$pickTables<keyof WriteTables>(), "system.bot_presets", rows,
+        async ({ id = randomUuid(), ...fields }, position) => {
+          presetUtils.validateCreateName(fields.name);
+          const record = await presetUtils.buildInitialPresetRecord(fields);
+          await trx
         .insertInto("system.bot_presets")
         .values({
           preset_id: id,
-          position: nextPosition,
+          position,
           name: record.nameColumn,
           image: record.imageColumn,
           api_type: record.apiTypeColumn,
@@ -377,16 +332,10 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
           updated_at: sqliteNow(),
         })
         .execute();
-      return nextRevision;
+        });
     });
-    this.ctx.setCurrentRevision(revision);
-
-    presetLog.debug("preset.create done", {
-      id,
-      ms: Date.now() - startedAt,
-    });
-    return this.ref(id);
   }
+
 
   /**
    * Deletes a preset.
@@ -395,7 +344,7 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
   async delete(id: string): Promise<void> {
     const startedAt = Date.now();
     presetLog.debug("preset.delete start", { id });
-    const revision = await this.ctx.db.transaction().execute(async (trx) => {
+    await this.ctx.db.transaction().execute(async (trx) => {
       await lockStorageRevision(trx);
 
       const existing = await trx
@@ -414,7 +363,7 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
         .executeTakeFirstOrThrow();
       const maxPosition = Number.isFinite(maxRow.maxPosition) ? maxRow.maxPosition : existing.position;
 
-      const nextRevision = await beginRevision(trx, "preset:delete");
+      await beginRevision(trx, "preset:delete");
 
       await trx
         .deleteFrom("system.bot_presets")
@@ -444,9 +393,7 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
       if (activeId === id) {
         await presetUtils.clearActivePresetId(trx);
       }
-      return nextRevision;
     });
-    this.ctx.setCurrentRevision(revision);
     presetLog.debug("preset.delete done", {
       id,
       ms: Date.now() - startedAt,
@@ -528,7 +475,7 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
     const startedAt = Date.now();
     presetLog.debug("preset.move start", { id, position });
 
-    const revision = await this.ctx.db.transaction().execute(async (trx) => {
+    await this.ctx.db.transaction().execute(async (trx) => {
       await lockStorageRevision(trx);
 
       const current = await trx
@@ -537,7 +484,9 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
         .where("preset_id", "=", id)
         .executeTakeFirst();
 
-      if (!current) throw new Error(`Preset not found: ${id}`);
+      if (!current) {
+        throw new Error(`Preset not found: ${id}`);
+      }
 
       const maxRow = await trx
         .selectFrom("system.bot_presets")
@@ -546,11 +495,15 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
       const maxPosition = Number.isFinite(maxRow.maxPosition) ? maxRow.maxPosition : -1;
 
       if (position > maxPosition) {
-        throw new PostgresPayloadError(`Invalid position: must not exceed ${maxPosition}`);
+        throw new PostgresPayloadError(
+          `Invalid position: must not exceed ${maxPosition}`,
+        );
       }
-      if (position === current.position) return undefined;
+      if (position === current.position) {
+        return;
+      }
 
-      const nextRevision = await beginRevision(trx, "preset:move");
+      await beginRevision(trx, "preset:move");
 
       const minAffected = Math.min(current.position, position);
       const maxAffected = Math.max(current.position, position);
@@ -559,7 +512,9 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
 
       await trx
         .updateTable("system.bot_presets")
-        .set((eb) => ({ position: eb("position", "+", offset) }))
+        .set((eb) => ({
+          position: eb("position", "+", offset),
+        }))
         .where("position", ">=", minAffected)
         .where("position", "<=", maxAffected)
         .execute();
@@ -577,9 +532,7 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
         .where("position", ">=", minAffected + offset)
         .where("position", "<=", maxAffected + offset)
         .execute();
-      return nextRevision;
     });
-    if (revision !== undefined) this.ctx.setCurrentRevision(revision);
     presetLog.debug("preset.move done", {
       id,
       position,
@@ -624,7 +577,7 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
     set: async (id: string): Promise<void> => {
       const startedAt = Date.now();
       presetLog.debug("preset.active.set start", { id });
-      const revision = await this.ctx.db.transaction().execute(async (trx) => {
+      await this.ctx.db.transaction().execute(async (trx) => {
         await lockStorageRevision(trx);
 
         const existing = await trx
@@ -637,11 +590,9 @@ export class PresetStorage implements ISqlStorageDomain<"preset"> {
           throw new Error(`Preset not found: ${id}`);
         }
 
-        const nextRevision = await beginRevision(trx, "preset:active");
+        await beginRevision(trx, "preset:active");
         await presetUtils.writeActivePresetId(trx, id);
-        return nextRevision;
       });
-      this.ctx.setCurrentRevision(revision);
       presetLog.debug("preset.active.set done", {
         id,
         ms: Date.now() - startedAt,

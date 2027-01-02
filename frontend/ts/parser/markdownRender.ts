@@ -745,7 +745,7 @@ function decodeStyleContent(hexText: string): {
     return result;
   } catch (error) {
     if (currentParserSettings().returnCSSError) {
-      return { fallback: `CSS ERROR: ${error}` };
+      return { fallback: `CSS ERROR: ${String(error)}` };
     }
 
     return { fallback: "" };

@@ -3,13 +3,10 @@ import { alertError, alertMd, waitAlert } from "../gui/alert";
 import { startIosScrollRest } from "../gui/iosScrollRest";
 import { isTauri, isCapacitor } from "../core/platform";
 import { installFetchErrorStackCapture } from "../util/fetchDiagnostics";
+import { isSurfaceableWindowError } from "../boundaries/error";
 import * as m from "src/paraglide/messages";
 
-const errorTargetFieldSchema = z.object({
-  target: z.unknown(),
-});
-
-const standaloneNavigatorSchema = z.object({
+const standaloneNavigatorSchema = z.strictObject({
   standalone: z.literal(true),
 });
 
@@ -26,19 +23,13 @@ export function updateErrorHandling() {
   errorHandlingInstalled = true;
   installFetchErrorStackCapture();
   const errorHandler = (event: ErrorEvent) => {
-    const error: unknown = event.error;
-    console.error(error);
-    if (!error) return;
-    const targetParsed = errorTargetFieldSchema.safeParse(error);
-    if (targetParsed.success && targetParsed.data.target instanceof Worker) {
-      return;
-    }
-    void alertError(error);
+    console.error(event.error);
+    if (!isSurfaceableWindowError(event.error)) return;
+    void alertError(event.error);
   };
   const rejectHandler = (event: PromiseRejectionEvent) => {
-    const reason: unknown = event.reason;
-    console.error(reason);
-    void alertError(reason);
+    console.error(event.reason);
+    void alertError(event.reason);
   };
   window.addEventListener("error", errorHandler);
   window.addEventListener("unhandledrejection", rejectHandler);

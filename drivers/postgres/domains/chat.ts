@@ -1,3 +1,8 @@
+import type { ChatCreate } from "../../../shared/protocol/domain/storageWrites.ts";
+import { insertChatInTrx } from "../utils/insertRecords.ts";
+import { ensureChatBranchGraphs } from "../utils/branch.ts";
+import { insertChats, type CreateRows, type WriteTables } from "../../common/writes/records.ts";
+import { readBigIntNumber } from "../../common/sqlDialect.ts";
 import { sql, type Insertable, type Selectable, type Transaction } from "kysely";
 import { randomUUID } from "node:crypto";
 import {
@@ -24,7 +29,7 @@ import * as messageUtils from "../utils/message.ts";
 import { beginRevision, lockStorageRevision } from "../utils/revision.ts";
 import type { PostgresDatabase } from "../type.ts";
 import type { ChatReaders } from "./chatReaders.ts";
-import { type ISqlStorageDomain,
+import { writeBatch, type ISqlStorageDomain,
   insertBatched,
   namespaceLogger,
   type PostgresDomainContext,
@@ -173,7 +178,7 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
       return [];
     }
 
-    const foundIds = rows.map((row) => String(row.id));
+    const foundIds = rows.map((row) => row.id);
     const [attributesByChat, relationsByChat, activeBranchByChat] =
       await Promise.all([
         this.readers.readChatAttributesMany(foundIds, plan.attributeKeys),
@@ -185,7 +190,7 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
 
     const byId = new Map<string, Pick<ChatFields, K> & { id: string }>();
     for (const row of rows) {
-      const chatId = String(row.id);
+      const chatId = row.id;
       const rebuilt = chat.rebuild(row, keys, {
         ...relationsByChat.get(chatId),
         attributes: attributesByChat.get(chatId) ?? [],
@@ -351,22 +356,20 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
     if (containsNul(patch)) {
       throw new Error("includes \\0.");
     }
-    const revision = await this.ctx.db.transaction().execute(async (trx) => {
+    await this.ctx.db.transaction().execute(async (trx) => {
       await lockStorageRevision(trx);
       if (!(await chat.exists(id, trx))) {
         throw new Error(`Chat not found: ${id}`);
       }
 
       const encoded = chatPatch(id, patch);
-      const nextRevision = await beginRevision(trx, "chat:update");
+      await beginRevision(trx, "chat:update");
       if (Object.keys(encoded.columns).length > 0) {
         await chat.updateColumns(id, encoded.columns, trx);
       }
       await this.applyEncodedChatRelations(trx, id, encoded.relations);
       await this.upsertEncodedChatAttributes(trx, encoded.attributes);
-      return nextRevision;
     });
-    this.ctx.setCurrentRevision(revision);
     chatLog.debug("chat.update done", {
       id,
       ms: Date.now() - startedAt,
@@ -445,7 +448,7 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
       lastDate:
         row.last_message_time == null
           ? undefined
-          : Number(row.last_message_time),
+          : readBigIntNumber(row.last_message_time),
     }));
   }
 
@@ -453,67 +456,24 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
    * Creates a chat, appending if position is omitted; persists parent and initial state atomically.
    * 채팅을 생성한다. 위치가 생략되면 끝에 추가하며, 부모와 초기 상태를 원자적으로 저장한다.
    */
-  async create(
-      characterId: string,
-      name: string,
-      position?: number,
-    ): Promise<Chat> {
-    const startedAt = Date.now();
-    chatLog.debug("chat.create start", {
-      characterId,
-      name,
-      position: position ?? null,
-    });
-    const id = randomUUID();
-    const revision = await this.ctx.db.transaction().execute(async (trx) => {
-      const nextRevision = await beginRevision(trx, "chat:create");
-      const maxPosition = await chat.position.max(characterId, trx);
-      if (position !== undefined && position > 0 && maxPosition === -1) {
-        throw new Error("position has value. but maxPosition's -1.");
-      }
-
-      if (position !== undefined) {
-        await trx
-          .updateTable("chat.chats")
-          .set((eb) => ({
-            position: eb("chat.chats.position", "+", 1),
-          }))
-          .where("chat.chats.character_id", "=", characterId)
-          .where("chat.chats.position", ">=", position)
-          .executeTakeFirstOrThrow();
-      }
-
-      await trx
-        .insertInto("chat.chats")
-        .values({
-          id: id,
-          character_id: characterId,
-          position: position ?? maxPosition + 1,
-          name: name,
-          note: "",
-          sd_data: null,
-          supa_memory_data: null,
-          last_memory: null,
-          is_streaming: null,
-          streaming_optimization_mode: null,
-          bound_persona_id: null,
-          first_message_index: null,
-          folder_id: null,
-          last_message_time: null,
-          updated_at: sql`now()`,
-        })
-        .executeTakeFirstOrThrow();
-      return nextRevision;
-    });
-    this.ctx.setCurrentRevision(revision);
-
-    chatLog.debug("chat.create done", {
-      id,
-      characterId,
-      ms: Date.now() - startedAt,
-    });
+  async create(characterId: string, name: string, initial?: ChatCreate | number): Promise<Chat> {
+    const fields = typeof initial === "number" ? { position: initial } : initial;
+    const id = fields?.id ?? crypto.randomUUID();
+    await this.createMany([{ ...fields, characterId, name, id }]);
     return this.ref(id);
   }
+
+  /** Creates records under a single revision. 단일 리비전에서 레코드를 일괄 생성한다. */
+  async createMany(rows: CreateRows<"chat">): Promise<void> {
+    if (rows.length === 0) return;
+    await writeBatch(this.ctx, "chat:create", async trx => {
+      await insertChats(trx.$pickTables<keyof WriteTables>(), rows,
+        ({ characterId, ...data }, id, position) =>
+          insertChatInTrx(trx, { id, characterId, position, data }),
+        async ids => { await ensureChatBranchGraphs(trx, ids); });
+    });
+  }
+
 
   /**
    * Deletes the chat and its owned records atomically; rejects for a missing chat.
@@ -522,8 +482,8 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
   async delete(id: string): Promise<void> {
     const startedAt = Date.now();
     chatLog.debug("chat.delete start", { id });
-    const revision = await this.ctx.db.transaction().execute(async (trx) => {
-      const nextRevision = await beginRevision(trx, "chat:delete");
+    await this.ctx.db.transaction().execute(async (trx) => {
+      await beginRevision(trx, "chat:delete");
 
       const result = await trx
         .deleteFrom("chat.chats")
@@ -533,9 +493,7 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
       if (result.numDeletedRows === 0n) {
         throw new Error(`Chat not found: ${id}`);
       }
-      return nextRevision;
     });
-    this.ctx.setCurrentRevision(revision);
     chatLog.debug("chat.delete done", { id, ms: Date.now() - startedAt });
   }
 
@@ -550,7 +508,7 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
     const startedAt = Date.now();
     chatLog.debug("chat.move start", { id, position });
 
-    const revision = await this.ctx.db.transaction().execute(async (trx) => {
+    await this.ctx.db.transaction().execute(async (trx) => {
       await lockStorageRevision(trx);
 
       const current = await trx
@@ -569,10 +527,10 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
           "chat.move: chat is already at the requested position; skipping move.",
           { id, position },
         );
-        return undefined;
+        return;
       }
 
-      const nextRevision = await beginRevision(trx, "chat:move");
+      await beginRevision(trx, "chat:move");
       await trx
         .updateTable("chat.chats")
         .set((eb) => ({
@@ -587,11 +545,7 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
         .where("position", ">=", Math.min(current.position, position))
         .where("position", "<=", Math.max(current.position, position))
         .execute();
-      return nextRevision;
     });
-    if (revision !== undefined) {
-      this.ctx.setCurrentRevision(revision);
-    }
     chatLog.debug("chat.move done", {
       id,
       position,
@@ -694,14 +648,14 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
       const id = randomUUID();
       const created: ChatFolder = { id, name, folded: false };
 
-      const revision = await this.ctx.db.transaction().execute(async (trx) => {
+      await this.ctx.db.transaction().execute(async (trx) => {
         await lockStorageRevision(trx);
         const existing = await this.listChatFolderRows(trx, characterId);
         if (position !== undefined && position > existing.length) {
           throw new Error(`Invalid position: must not exceed ${existing.length}`);
         }
 
-        const nextRevision = await beginRevision(trx, "chat:folder:create");
+        await beginRevision(trx, "chat:folder:create");
         const insertAt = position ?? existing.length;
         if (insertAt === existing.length) {
           await trx
@@ -720,9 +674,7 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
           next.splice(insertAt, 0, { folder_id: id, name, color: null, folded: false });
           await this.reinsertChatFolders(trx, characterId, next);
         }
-        return nextRevision;
       });
-      this.ctx.setCurrentRevision(revision);
 
       chatLog.debug("chat.folder.create done", { characterId, id, ms: Date.now() - startedAt });
       return created;
@@ -751,9 +703,9 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
       const startedAt = Date.now();
       chatLog.debug("chat.folder.update start", { characterId, folderId });
 
-      const revision = await this.ctx.db.transaction().execute(async (trx) => {
+      await this.ctx.db.transaction().execute(async (trx) => {
         await lockStorageRevision(trx);
-        const nextRevision = await beginRevision(trx, "chat:folder:update");
+        await beginRevision(trx, "chat:folder:update");
         const result = await trx
           .updateTable("character.chat_folders")
           .set(updates)
@@ -773,9 +725,7 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
             .where("folder_id", "=", folderId)
             .execute();
         }
-        return nextRevision;
       });
-      this.ctx.setCurrentRevision(revision);
 
       chatLog.debug("chat.folder.update done", {
         characterId,
@@ -788,7 +738,7 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
       const startedAt = Date.now();
       chatLog.debug("chat.folder.delete start", { characterId, folderId });
 
-      const revision = await this.ctx.db.transaction().execute(async (trx) => {
+      await this.ctx.db.transaction().execute(async (trx) => {
         await lockStorageRevision(trx);
         const existing = await trx
           .selectFrom("character.chat_folders")
@@ -806,7 +756,7 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
           );
         }
 
-        const nextRevision = await beginRevision(trx, "chat:folder:delete");
+        await beginRevision(trx, "chat:folder:delete");
         const remaining = existing.filter(
           (row) => row.folder_id !== folderId,
         );
@@ -835,9 +785,7 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
           .where("character_id", "=", characterId)
           .where("folder_id", "=", folderId)
           .execute();
-        return nextRevision;
       });
-      this.ctx.setCurrentRevision(revision);
 
       chatLog.debug("chat.folder.delete done", {
         characterId,
@@ -861,7 +809,7 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
         position,
       });
 
-      const revision = await this.ctx.db.transaction().execute(async (trx) => {
+      await this.ctx.db.transaction().execute(async (trx) => {
         await lockStorageRevision(trx);
         const existing = await trx
           .selectFrom("character.chat_folders")
@@ -884,20 +832,16 @@ export class ChatStorage implements ISqlStorageDomain<"chat"> {
           );
         }
         if (position === currentIndex) {
-          return undefined;
+          return;
         }
 
-        const nextRevision = await beginRevision(trx, "chat:folder:move");
+        await beginRevision(trx, "chat:folder:move");
         const next = [...existing];
         const [moved] = next.splice(currentIndex, 1);
         next.splice(position, 0, moved);
 
         await this.reinsertChatFolders(trx, characterId, next);
-        return nextRevision;
       });
-      if (revision !== undefined) {
-        this.ctx.setCurrentRevision(revision);
-      }
 
       chatLog.debug("chat.folder.move done", {
         characterId,

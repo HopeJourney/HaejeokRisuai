@@ -18,6 +18,7 @@ import type { SettingFields } from "@risuai/protocol/domain/setting.ts";
 import { get } from "svelte/store";
 import { selectedCharID } from "../core/stores.svelte";
 import { activeSelection } from "../storage/sql/activeSelection.svelte";
+import { commitChatMessages } from "../storage/sql/messagePersistence";
 import { getSqlStorage } from "../storage/sql/sqlStorageFactory";
 
 /**
@@ -399,21 +400,10 @@ export async function syncChatMessages(
   prevMessages: readonly Message[],
   nextMessages: readonly Message[],
 ): Promise<void> {
-  const sql = await getSqlStorage();
-  const nextIds = new Set<string>();
-  for (const m of nextMessages) {
-    if (typeof m.chatId === "string" && m.chatId.length > 0) {
-      nextIds.add(m.chatId);
-    }
-  }
-  for (const prev of prevMessages) {
-    if (prev.chatId && !nextIds.has(prev.chatId)) {
-      await sql.message.delete(chatId, prev.chatId);
-    }
-  }
-  for (let i = 0; i < nextMessages.length; i++) {
-    await sql.message.save(chatId, { ...nextMessages[i], position: i });
-  }
+  const prevIds = prevMessages
+    .map((m) => m.chatId)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  await commitChatMessages(chatId, [...nextMessages], prevIds);
 }
 
 /**

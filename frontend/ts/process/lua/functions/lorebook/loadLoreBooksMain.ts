@@ -1,6 +1,6 @@
 import { getLogger } from "@logtape/logtape";
 import { withAxModel } from "@risuai/cbs";
-import { createPresetSettings } from "@risuai/protocol/domain/presetSchema.ts";
+import { presetSchema } from "@risuai/protocol/domain/presetSchema.ts";
 import type { ISqlStorage } from "@risuai/storage-core/sqlStorage";
 import { getSqlStorage } from "src/ts/storage/sql/sqlStorageFactory";
 import { loadLoreBookV3Prompt } from "../../../lorebook/lorebook.svelte";
@@ -156,7 +156,7 @@ export const loadLoreBooksMainApi: ScriptingApiDefinition = {
       const sql = await getSqlStorage();
       const maxContextSetting = await loadMaxContextSetting(sql);
       const maxContext =
-        (maxContextSetting ?? createPresetSettings().maxContext) - safeReserve;
+        (maxContextSetting ?? presetSchema.parse({}).maxContext) - safeReserve;
       if (maxContext < 0) return JSON.stringify([]);
 
       const candidates = buildLoreCandidates(
