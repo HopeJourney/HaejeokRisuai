@@ -212,15 +212,7 @@ async function loadActivePreset(sql: ISqlStorage): Promise<PresetSettings> {
     targetId = first.at(0)?.id ?? null;
   }
   if (!targetId) return presetSchema.parse({});
-  const raw = await sql.preset.read(
-    targetId,
-    "id",
-    "position",
-    "name",
-    "image",
-    ...PRESET_SETTING_KEYS,
-  );
-  return presetSchema.parse(raw);
+  return await sql.preset.read(targetId, ...PRESET_SETTING_KEYS);
 }
 
 function collectStaticPromptTexts(
